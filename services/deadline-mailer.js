@@ -47,6 +47,7 @@ let transporter = null;
 let running = false;            // stops two checks from overlapping
 let pausedUntil = 0;            // no sending before this time
 let lastLoggedError = "";       // stops the same error from printing every minute
+let lastNoTasksLoggedAt = 0;
 const retryAfter = new Map();   // uid -> time when this user may be tried again
 const warnedBadEmail = new Set(); // uids already warned about a bad address
 
@@ -195,6 +196,13 @@ async function sendDeadlineReminders() {
             ORDER BY t.deadline ASC
         `, [WINDOW_HOURS]);
 
+        if (rows.length === 0 && Date.now() - lastNoTasksLoggedAt >= 60 * 60 * 1000) {
+            lastNoTasksLoggedAt = Date.now();
+            console.log(
+                `Deadline mailer: no eligible tasks found; reminders require an open task due within ${WINDOW_HOURS} hours that has not already been emailed.`
+            );
+        }
+
         // One email per user, listing all of their tasks
         const byUser = new Map();
         for (const r of rows) {
@@ -291,10 +299,28 @@ function runCheck() {
 }
 
 function startDeadlineMailer() {
-    if (!getTransporter()) {
+    const mail = getTransporter();
+    if (!mail) {
         console.log("Deadline mailer: off (set MAIL_USER and MAIL_APP_PASSWORD in .env to turn it on).");
         return;
     }
+
+    mail.verify().then(() => {
+        console.log("Deadline mailer: Gmail transport verified.");
+    }).catch((error) => {
+        if (isLoginError(error)) {
+            pausedUntil = Date.now() + LOGIN_PAUSE_MS;
+            console.error(
+                "Deadline mailer: Gmail authentication failed. Check MAIL_USER and MAIL_APP_PASSWORD in the service environment."
+            );
+            return;
+        }
+
+        console.error(
+            "Deadline mailer: Gmail transport verification failed:",
+            error.code || error.message
+        );
+    });
 
     const schedule = process.env.MAIL_CRON || "* * * * *";
 

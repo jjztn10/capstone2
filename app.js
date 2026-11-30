@@ -166,7 +166,7 @@ testConnection()
 
 // ==========================================
 // DEADLINE EMAIL REMINDERS
-// Runs once a day (default 8:00). Does nothing unless
+// Checks every minute for reminders due within the configured window. Does nothing unless
 // MAIL_USER and MAIL_APP_PASSWORD are set in .env.
 // ==========================================
 startDeadlineMailer();
