@@ -1,63 +1,43 @@
-/* ==========================================================
-   GMAIL LOGIN TEST  (makes ONE login attempt, then exits)
-
-   Put this file in the capstone2 folder (next to app.js), stop the
-   server, then run:
-
-       node test-mail.js                      checks the login only
-       node test-mail.js you@example.com      also sends a test email
-
-   It never prints your password, only its length.
-========================================================== */
+/* Gmail API test. Pass an email address to send one test message. */
 
 const path = require("path");
 require("dotenv").config({ path: path.resolve(__dirname, ".env") });
 
-const nodemailer = require("nodemailer");
+const {
+    verifyGmailApi,
+    sendGmailApiMessage,
+} = require("./services/deadline-mailer");
 
-const user = String(process.env.MAIL_USER || "").trim();
-const pass = String(process.env.MAIL_APP_PASSWORD || "").replace(/\s+/g, "");
+const requiredVariables = [
+    "MAIL_USER",
+    "GMAIL_OAUTH_CLIENT_ID",
+    "GMAIL_OAUTH_CLIENT_SECRET",
+    "GMAIL_OAUTH_REFRESH_TOKEN",
+];
+const missingVariables = requiredVariables.filter((name) => !process.env[name]);
 
-console.log("MAIL_USER:", user || "(empty)");
-console.log("App password length:", pass.length, "(must be 16)");
-
-if (!user || !user.includes("@")) {
-    console.error("\nMAIL_USER is missing or is not an email address. Fix .env first.");
+if (missingVariables.length) {
+    console.error("Missing required environment variables:", missingVariables.join(", "));
     process.exit(1);
 }
-if (pass.length !== 16) {
-    console.error("\nThe app password is not 16 characters. Copy the code from Google again.");
-    process.exit(1);
-}
-if (/[^a-z]/i.test(pass)) {
-    console.error("\nThe app password has characters that are not letters. Check for quotes or typos.");
-    process.exit(1);
-}
-
-const transporter = nodemailer.createTransport({
-    service: "gmail",
-    auth: { user, pass }
-});
 
 (async () => {
     try {
-        await transporter.verify();
-        console.log("\nLogin OK. Gmail accepted this username and app password.");
+        await verifyGmailApi();
+        console.log("Gmail API OAuth token refresh succeeded.");
 
         const to = process.argv[2];
         if (to) {
-            await transporter.sendMail({
-                from: `"SmartWork Planner" <${user}>`,
+            await sendGmailApiMessage({
                 to,
                 subject: "SmartWork test email",
-                text: "If you can read this, your SmartWork email setup works."
+                text: "If you can read this, your SmartWork Gmail API setup works.",
+                html: "<p>If you can read this, your SmartWork Gmail API setup works.</p>",
             });
-            console.log("Test email sent to", to);
+            console.log("Gmail API accepted the test email.");
         }
-    } catch (e) {
-        console.error("\nLogin FAILED:", String(e.message).split("\n")[0]);
+    } catch (error) {
+        console.error("Gmail API test failed:", error.code || error.message);
         process.exitCode = 1;
-    } finally {
-        transporter.close();
     }
 })();

@@ -151,7 +151,6 @@ console.log("ENV FILE:", path.resolve(__dirname, ".env"));
 console.log("SESSION_SECRET loaded:", Boolean(process.env.SESSION_SECRET));
 console.log("GEMINI_API_KEY loaded:", Boolean(process.env.GEMINI_API_KEY));
 console.log("MAIL_USER loaded:", Boolean(process.env.MAIL_USER));
-console.log("MAIL_APP_PASSWORD loaded:", Boolean(process.env.MAIL_APP_PASSWORD));
 
 // ==========================================
 // DATABASE CONNECTION TEST
@@ -167,7 +166,7 @@ testConnection()
 // ==========================================
 // DEADLINE EMAIL REMINDERS
 // Checks every minute for reminders due within the configured window. Does nothing unless
-// MAIL_USER and MAIL_APP_PASSWORD are set in .env.
+// Gmail API OAuth credentials must be configured for email delivery.
 // ==========================================
 startDeadlineMailer();
 

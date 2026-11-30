@@ -8,16 +8,18 @@
    Each task is emailed once per deadline. If the deadline is
    changed, the new deadline can be emailed again.
 
-   Gmail protection:
-   - one shared connection is reused (no new login per email)
-   - if Gmail rejects the login, ALL sending pauses for 30 minutes
+   Gmail API protection:
+   - OAuth access tokens are cached and refreshed as needed
+   - if Gmail rejects authorization, ALL sending pauses for 30 minutes
    - if one address fails, that user is skipped for 15 minutes
    - placeholder / invalid addresses (e.g. your_inbox@gmail.com)
      are skipped instead of being sent and bounced
 
    Needs in .env:
-     MAIL_USER=yourname@gmail.com
-     MAIL_APP_PASSWORD=16-letter Google app password (spaces are OK)
+     MAIL_USER=the Gmail account authorized for sending
+     GMAIL_OAUTH_CLIENT_ID=Google OAuth client ID
+     GMAIL_OAUTH_CLIENT_SECRET=Google OAuth client secret
+     GMAIL_OAUTH_REFRESH_TOKEN=refresh token with gmail.send scope
    Optional:
      MAIL_FROM_NAME=SmartWork Planner
      MAIL_CRON=* * * * *          (default: every minute)
@@ -30,7 +32,7 @@
      ALTER TABLE tasks ADD COLUMN reminded_deadline DATETIME NULL;
 ========================================================== */
 
-const nodemailer = require("nodemailer");
+const crypto = require("crypto");
 const cron = require("node-cron");
 const { Query } = require("../database/db-helper");
 
@@ -40,39 +42,196 @@ const USER_EMAIL = "email";      // users column that holds the email address
 // -----------------------------------------------------------------------------
 
 const WINDOW_HOURS = Math.max(1, Number(process.env.MAIL_WINDOW_HOURS) || 24);
-const LOGIN_PAUSE_MS = 30 * 60 * 1000;   // pause after a Gmail login error
+const LOGIN_PAUSE_MS = 30 * 60 * 1000;   // pause after a Gmail API authorization error
 const USER_RETRY_MS = 15 * 60 * 1000;    // wait before retrying a failed address
 
-let transporter = null;
+let mailer = null;
 let running = false;            // stops two checks from overlapping
 let pausedUntil = 0;            // no sending before this time
 let lastLoggedError = "";       // stops the same error from printing every minute
 let lastNoTasksLoggedAt = 0;
 const retryAfter = new Map();   // uid -> time when this user may be tried again
 const warnedBadEmail = new Set(); // uids already warned about a bad address
+let accessToken = null;
+let accessTokenExpiresAt = 0;
+let accessTokenRequest = null;
 
-function getTransporter() {
-    if (transporter) return transporter;
+function getMailer() {
+    if (mailer) return mailer;
 
-    if (!process.env.MAIL_USER || !process.env.MAIL_APP_PASSWORD) return null;
+    if (
+        !process.env.MAIL_USER ||
+        !process.env.GMAIL_OAUTH_CLIENT_ID ||
+        !process.env.GMAIL_OAUTH_CLIENT_SECRET ||
+        !process.env.GMAIL_OAUTH_REFRESH_TOKEN
+    ) return null;
 
-    transporter = nodemailer.createTransport({
-        service: "gmail",
-        pool: true,              // reuse one connection instead of logging in every time
-        maxConnections: 1,
-        maxMessages: 50,
-        auth: {
-            user: process.env.MAIL_USER,
-            // Google shows app passwords with spaces; they must not be sent
-            pass: String(process.env.MAIL_APP_PASSWORD).replace(/\s+/g, "")
-        }
+    mailer = {
+        verify: verifyGmailApi,
+        sendMail: sendGmailApiMessage,
+    };
+    return mailer;
+}
+
+async function requestJson(url, options, serviceName) {
+    const response = await fetch(url, {
+        ...options,
+        signal: AbortSignal.timeout(15000),
     });
-    return transporter;
+    const responseText = await response.text();
+    let payload = {};
+
+    if (responseText) {
+        try {
+            payload = JSON.parse(responseText);
+        } catch (error) {
+            throw new Error(`${serviceName} returned an invalid response.`);
+        }
+    }
+
+    if (!response.ok) {
+        const apiError = payload.error;
+        const message = typeof apiError === "object"
+            ? apiError.message
+            : payload.error_description || apiError;
+        const error = new Error(message || `${serviceName} request failed (${response.status}).`);
+        error.code = typeof apiError === "string" ? apiError : `HTTP_${response.status}`;
+        error.responseCode = response.status;
+        throw error;
+    }
+
+    return payload;
+}
+
+async function getAccessToken() {
+    if (accessToken && accessTokenExpiresAt > Date.now() + 60000) {
+        return accessToken;
+    }
+    if (accessTokenRequest) return accessTokenRequest;
+
+    accessTokenRequest = requestJson(
+        "https://oauth2.googleapis.com/token",
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({
+                client_id: process.env.GMAIL_OAUTH_CLIENT_ID,
+                client_secret: process.env.GMAIL_OAUTH_CLIENT_SECRET,
+                refresh_token: process.env.GMAIL_OAUTH_REFRESH_TOKEN,
+                grant_type: "refresh_token",
+            }),
+        },
+        "Google OAuth"
+    ).then((result) => {
+        if (!result.access_token) {
+            throw new Error("Google OAuth did not return an access token.");
+        }
+        accessToken = result.access_token;
+        accessTokenExpiresAt = Date.now() + (Number(result.expires_in) || 3600) * 1000;
+        return accessToken;
+    }).finally(() => {
+        accessTokenRequest = null;
+    });
+
+    return accessTokenRequest;
+}
+
+async function verifyGmailApi() {
+    await getAccessToken();
+    return true;
+}
+
+function encodedHeader(value) {
+    return `=?UTF-8?B?${Buffer.from(String(value), "utf8").toString("base64")}?=`;
+}
+
+function encodedMimeBody(value) {
+    return Buffer.from(String(value ?? ""), "utf8")
+        .toString("base64")
+        .match(/.{1,76}/g)
+        ?.join("\r\n") || "";
+}
+
+function buildRawMessage({ to, subject, text, html }) {
+    const recipient = String(to || "").trim();
+    const sender = String(process.env.MAIL_USER || "").trim();
+    const senderName = String(process.env.MAIL_FROM_NAME || "SmartWork Planner")
+        .replace(/[\r\n]/g, " ")
+        .trim();
+
+    if (!isValidEmail(recipient)) {
+        throw new Error("The reminder recipient has an invalid email address.");
+    }
+    if (!isValidEmail(sender)) {
+        throw new Error("MAIL_USER must be a valid email address.");
+    }
+
+    const boundary = `smartwork_${crypto.randomBytes(16).toString("hex")}`;
+    const mime = [
+        `To: ${recipient}`,
+        `From: ${encodedHeader(senderName)} <${sender}>`,
+        `Subject: ${encodedHeader(String(subject || "SmartWork notification").replace(/[\r\n]/g, " "))}`,
+        "MIME-Version: 1.0",
+        `Content-Type: multipart/alternative; boundary="${boundary}"`,
+        "",
+        `--${boundary}`,
+        "Content-Type: text/plain; charset=UTF-8",
+        "Content-Transfer-Encoding: base64",
+        "",
+        encodedMimeBody(text),
+        `--${boundary}`,
+        "Content-Type: text/html; charset=UTF-8",
+        "Content-Transfer-Encoding: base64",
+        "",
+        encodedMimeBody(html),
+        `--${boundary}--`,
+        "",
+    ].join("\r\n");
+
+    return Buffer.from(mime, "utf8").toString("base64url");
+}
+
+async function sendGmailApiMessage(message) {
+    const raw = buildRawMessage(message);
+    const recipient = String(message.to).trim();
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const token = await getAccessToken();
+        try {
+            const result = await requestJson(
+                "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+                {
+                    method: "POST",
+                    headers: {
+                        Authorization: `Bearer ${token}`,
+                        "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({ raw }),
+                },
+                "Gmail API"
+            );
+            if (!result.id) {
+                throw new Error("Gmail API accepted no message ID.");
+            }
+            return { accepted: [recipient], messageId: result.id };
+        } catch (error) {
+            if (error.responseCode !== 401 || attempt > 0) throw error;
+            accessToken = null;
+            accessTokenExpiresAt = 0;
+        }
+    }
+
+    throw new Error("Gmail API authorization failed after refreshing the access token.");
 }
 
 function isLoginError(e) {
     return (
         e?.code === "EAUTH" ||
+        e?.code === "invalid_grant" ||
+        e?.code === "invalid_client" ||
+        e?.code === "unauthorized_client" ||
+        e?.responseCode === 401 ||
+        e?.responseCode === 403 ||
         e?.responseCode === 454 ||
         e?.responseCode === 535 ||
         /invalid login|username and password|too many login/i.test(e?.message || "")
@@ -82,7 +241,7 @@ function isLoginError(e) {
 // Rejects empty, malformed, and obvious placeholder addresses
 function isValidEmail(value) {
     const email = String(value ?? "").trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return false;
+    if (!/^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+$/i.test(email)) return false;
     if (/^your[_-]?inbox@|^example@|@example\.(com|org|net)$|^test@test\./i.test(email)) return false;
     return true;
 }
@@ -137,17 +296,17 @@ function buildEmail(name, tasks) {
     return { text, html };
 }
 
-function fromAddress() {
-    return `"${process.env.MAIL_FROM_NAME || "SmartWork Planner"}" <${process.env.MAIL_USER}>`;
-}
-
 /* ----------------------------------------------------------
    Test email: sends to the email saved for the given user.
    Use this in your test route instead of a hardcoded address.
 ---------------------------------------------------------- */
 async function sendTestEmail(uid) {
-    const mail = getTransporter();
-    if (!mail) throw new Error("Mail is not configured. Set MAIL_USER and MAIL_APP_PASSWORD in .env.");
+    const mail = getMailer();
+    if (!mail) {
+        throw new Error(
+            "Mail is not configured. Set MAIL_USER and the three GMAIL_OAUTH_* values in the service environment."
+        );
+    }
 
     const rows = await Query(
         `SELECT name, ${USER_EMAIL} AS email FROM users WHERE uid = ?`,
@@ -160,7 +319,6 @@ async function sendTestEmail(uid) {
     }
 
     await mail.sendMail({
-        from: fromAddress(),
         to: user.email.trim(),
         subject: "SmartWork test email",
         text: `Hi ${user.name || "there"}, your SmartWork email setup works.`
@@ -170,10 +328,10 @@ async function sendTestEmail(uid) {
 }
 
 async function sendDeadlineReminders() {
-    const mail = getTransporter();
+    const mail = getMailer();
     if (!mail) return { sent: 0, skipped: true };
 
-    // Gmail said no recently: wait instead of trying again
+    // Gmail rejected authorization recently: wait before trying again.
     if (Date.now() < pausedUntil) return { sent: 0, paused: true };
 
     if (running) return { sent: 0, busy: true };
@@ -231,7 +389,6 @@ async function sendDeadlineReminders() {
                 const { text, html } = buildEmail(u.name, u.tasks);
 
                 const info = await mail.sendMail({
-                    from: fromAddress(),
                     to: String(u.email).trim(),
                     subject: u.tasks.length === 1
                         ? `Reminder: "${u.tasks[0].title}" is almost due`
@@ -260,9 +417,9 @@ async function sendDeadlineReminders() {
                     // Wrong/blocked login affects everyone: stop now and pause
                     pausedUntil = Date.now() + LOGIN_PAUSE_MS;
                     console.error(
-                        "Deadline mailer: Gmail rejected the login. Sending is paused for 30 minutes.\n" +
+                        "Deadline mailer: Gmail API rejected authorization. Sending is paused for 30 minutes.\n" +
                         "  Reason: " + String(e.message).split("\n")[0] + "\n" +
-                        "  Check MAIL_USER and MAIL_APP_PASSWORD in .env, then restart the server."
+                        "  Check Gmail OAuth credentials, the gmail.send scope, and MAIL_USER in the service environment."
                     );
                     break;
                 }
@@ -299,25 +456,27 @@ function runCheck() {
 }
 
 function startDeadlineMailer() {
-    const mail = getTransporter();
+    const mail = getMailer();
     if (!mail) {
-        console.log("Deadline mailer: off (set MAIL_USER and MAIL_APP_PASSWORD in .env to turn it on).");
+        console.log(
+            "Deadline mailer: off (set MAIL_USER, GMAIL_OAUTH_CLIENT_ID, GMAIL_OAUTH_CLIENT_SECRET, and GMAIL_OAUTH_REFRESH_TOKEN in the service environment)."
+        );
         return;
     }
 
     mail.verify().then(() => {
-        console.log("Deadline mailer: Gmail transport verified.");
+        console.log("Deadline mailer: Gmail API OAuth token verified.");
     }).catch((error) => {
         if (isLoginError(error)) {
             pausedUntil = Date.now() + LOGIN_PAUSE_MS;
             console.error(
-                "Deadline mailer: Gmail authentication failed. Check MAIL_USER and MAIL_APP_PASSWORD in the service environment."
+                "Deadline mailer: Gmail API authorization failed. Check the OAuth credentials, gmail.send scope, and that MAIL_USER matches the authorized Gmail account."
             );
             return;
         }
 
         console.error(
-            "Deadline mailer: Gmail transport verification failed:",
+            "Deadline mailer: Gmail API OAuth verification failed:",
             error.code || error.message
         );
     });
@@ -336,4 +495,10 @@ function startDeadlineMailer() {
     if (String(process.env.MAIL_RUN_ON_START).toLowerCase() !== "false") runCheck();
 }
 
-module.exports = { startDeadlineMailer, sendDeadlineReminders, sendTestEmail };
+module.exports = {
+    startDeadlineMailer,
+    sendDeadlineReminders,
+    sendTestEmail,
+    verifyGmailApi,
+    sendGmailApiMessage,
+};
