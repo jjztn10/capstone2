@@ -57,6 +57,24 @@ let accessTokenExpiresAt = 0;
 let accessTokenRequest = null;
 let reminderColumnsReady = null;
 
+async function ensureReminderColumns() {
+    const rows = await Query(`
+        SELECT COLUMN_NAME AS column_name
+        FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'tasks'
+          AND COLUMN_NAME IN ('reminder_sent_at', 'reminded_deadline')
+    `);
+    const existing = new Set(rows.map(row => row.column_name));
+
+    if (!existing.has("reminder_sent_at")) {
+        await Query("ALTER TABLE tasks ADD COLUMN reminder_sent_at DATETIME NULL");
+    }
+    if (!existing.has("reminded_deadline")) {
+        await Query("ALTER TABLE tasks ADD COLUMN reminded_deadline DATETIME NULL");
+    }
+}
+
 function getMailer() {
     if (mailer) return mailer;
 
@@ -404,16 +422,7 @@ async function sendDeadlineReminders() {
 
     try {
         if (!reminderColumnsReady) {
-            reminderColumnsReady = Promise.all([
-                Query("ALTER TABLE tasks ADD COLUMN reminder_sent_at DATETIME NULL")
-                    .catch((error) => {
-                        if (error.code !== "ER_DUP_FIELDNAME") throw error;
-                    }),
-                Query("ALTER TABLE tasks ADD COLUMN reminded_deadline DATETIME NULL")
-                    .catch((error) => {
-                        if (error.code !== "ER_DUP_FIELDNAME") throw error;
-                    }),
-            ]).catch((error) => {
+            reminderColumnsReady = ensureReminderColumns().catch((error) => {
                 reminderColumnsReady = null;
                 throw error;
             });
