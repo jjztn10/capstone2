@@ -101,20 +101,40 @@ function contextText(f) {
     ].filter(Boolean).join("\n");
 }
 
-function offlineReply(f) {
-    if (!f.focus.length) return "You have no open tasks. Nice work! Add a task and I'll help you plan it.";
-    const t = f.focus[0];
-    let msg = `Start with "${t.title}"` + (t.reasons.length ? ` (${t.reasons.join(", ").toLowerCase()})` : "") + ".";
+function offlineReply(f, prompt = "") {
+    const tasks = [...f.focus, ...f.later];
+    if (!tasks.length) return "You have no open tasks. Nice work! Add a task and I'll help you plan it.";
+
+    if (/\b(light(er)? day|easy day|low energy|overwhelmed|tired)\b/i.test(prompt)) {
+        const easiest = [...tasks].sort((a, b) => {
+            const effortA = Number.isFinite(Number(a.effort)) ? Number(a.effort) : 3;
+            const effortB = Number.isFinite(Number(b.effort)) ? Number(b.effort) : 3;
+            const deadlineA = a.daysLeft == null ? Infinity : Number(a.daysLeft);
+            const deadlineB = b.daysLeft == null ? Infinity : Number(b.daysLeft);
+            return effortA - effortB || deadlineA - deadlineB;
+        })[0];
+        let msg = `Let's keep today light: focus on "${easiest.title}" in one short work block, then take a break.`;
+        if (f.mode === "high") msg += " Keep it to this one task today; the rest can wait.";
+        else msg += " Only take on another task if you still have energy.";
+        return msg;
+    }
+
+    const t = f.focus[0] || tasks[0];
+    let msg = `Start with "${t.title}"` + (t.reasons && t.reasons.length ? ` (${t.reasons.join(", ").toLowerCase()})` : "") + ".";
     if (f.focus[1]) msg += ` Then "${f.focus[1].title}".`;
     if (f.mode === "high") msg += " Your stress is high, so take breaks and leave heavy tasks for later.";
     return msg;
 }
 
-function unavailableReply(error, f) {
+function unavailableReply(error, f, prompt) {
     const reason = /user location is not supported/i.test(String(error))
-        ? "Gemini isn't available from this server's current location. Run or deploy the app in a region where the Gemini API is supported to enable general answers."
+        ? "Google is rejecting Gemini requests from this server's network location, so general AI answers aren't available right now."
         : "I couldn't connect to the AI service, so I can't answer general questions right now.";
-    return `${reason}\n\nI can still help you prioritize your tasks:\n${offlineReply(f)}`;
+    const suggestion = offlineReply(f, prompt);
+    if (/\b(task|work|study|deadline|plan|today|mood|focus|light(er)? day|energy|overwhelmed|tired)\b/i.test(prompt)) {
+        return `${suggestion}\n\nGemini is unavailable, so this suggestion uses your saved tasks and mood data.`;
+    }
+    return `${reason}\n\nI can still help you prioritize your tasks:\n${suggestion}`;
 }
 
 async function askGemini(f, history, message) {
@@ -226,7 +246,7 @@ userRouter.post("/api/assistant", async (req, res) => {
         }
 
         res.json({
-            reply: reply || unavailableReply(aiError, f),
+            reply: reply || unavailableReply(aiError, f, message),
             ai: !!reply
         });
     } catch (err) {
