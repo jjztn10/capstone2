@@ -2,6 +2,7 @@ const express = require("express");
 const { Query } = require("../database/db-helper");
 const { getUid } = require("../middleware/current-user");
 const { rankTasks, zScore, mean, daysLeft, urgency, effortOf } = require("../services/smart-engine");
+const { modelsToTry } = require("../services/gemini-models");
 
 const userRouter = express.Router();
 const adminRouter = express.Router();
@@ -138,12 +139,7 @@ async function askGemini(f, history, message) {
     while (contents.length && contents[0].role !== "user") contents.shift();
     contents.push({ role: "user", parts: [{ text: message }] });
 
-    // Keep retired GEMINI_MODEL environment overrides from selecting old models.
-    const models = [...new Set([
-    process.env.GEMINI_MODEL,
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-flash"
-].filter(Boolean))];
+    const models = modelsToTry(process.env.GEMINI_MODEL);
 
     const body = JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
