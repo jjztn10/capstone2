@@ -7,6 +7,24 @@ async function refreshDailyMetrics(uid, connection) {
         throw new Error("A user ID and database connection are required to refresh daily metrics.");
     }
 
+    try {
+        return await refreshDailyMetricsImpl(uid, connection);
+    } catch (err) {
+        // Predictive metrics are optional. A schema/version mismatch must not
+        // block dashboard reads or roll back a task, mood, or session update.
+        console.error("Daily metrics refresh skipped:", err.message);
+        return {
+            burnoutRisk: "LOW",
+            forecast: null,
+            week: { percent: 0 },
+            overdueCount: 0,
+            stress: null
+        };
+    }
+}
+
+async function refreshDailyMetricsImpl(uid, connection) {
+
     const [moods] = await connection.execute(`
         SELECT DATEDIFF(CURDATE(), DATE(created_at)) AS ago,
                AVG(stress_level) AS stress
