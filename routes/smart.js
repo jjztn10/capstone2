@@ -109,6 +109,13 @@ function offlineReply(f) {
     return msg;
 }
 
+function unavailableReply(error, f) {
+    const reason = /user location is not supported/i.test(String(error))
+        ? "Gemini isn't available from this server's current location. Run or deploy the app in a region where the Gemini API is supported to enable general answers."
+        : "I couldn't connect to the AI service, so I can't answer general questions right now.";
+    return `${reason}\n\nI can still help you prioritize your tasks:\n${offlineReply(f)}`;
+}
+
 async function askGemini(f, history, message) {
     const system =
         "You are SmartWork Assistant, a friendly and helpful AI inside a workload management app for students and staff. " +
@@ -131,14 +138,12 @@ async function askGemini(f, history, message) {
     while (contents.length && contents[0].role !== "user") contents.shift();
     contents.push({ role: "user", parts: [{ text: message }] });
 
-    // Tried in order. If one is overloaded or missing, the next one is used.
-    // Put your preferred model first with GEMINI_MODEL in .env.
+    // Keep retired GEMINI_MODEL environment overrides from selecting old models.
     const models = [...new Set([
-        process.env.GEMINI_MODEL,
-        "gemini-3.5-flash-lite",
-        "gemini-2.5-flash",
-        "gemini-4-hydrogen"
-    ].filter(Boolean))];
+    process.env.GEMINI_MODEL,
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash"
+].filter(Boolean))];
 
     const body = JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
@@ -224,9 +229,8 @@ userRouter.post("/api/assistant", async (req, res) => {
             }
         }
 
-        // TEMPORARY: shows why the AI failed. Remove the aiError part once it works.
         res.json({
-            reply: reply || `[AI unavailable: ${aiError}]\n\n${offlineReply(f)}`,
+            reply: reply || unavailableReply(aiError, f),
             ai: !!reply
         });
     } catch (err) {

@@ -3,6 +3,8 @@ const router = express.Router();
 
 const { Query } = require("../database/db-helper");
 const { getUid, apiError } = require("../middleware/current-user");
+const { withTransaction } = require("../services/activity-rewards");
+const { refreshDailyMetrics } = require("../services/predictive-metrics");
 
 const MOOD_LABELS = {
     happy: "Happy",
@@ -34,6 +36,9 @@ router.get("/", (req, res) => {
 router.get("/api/dashboard", async (req, res) => {
     try {
         const uid = getUid(req);
+        const metrics = await withTransaction(connection =>
+            refreshDailyMetrics(uid, connection)
+        );
 
         /* USER */
         const users = await Query(
@@ -62,23 +67,6 @@ router.get("/api/dashboard", async (req, res) => {
              WHERE uid = ?`,
             [uid]
         );
-
-        /* BURNOUT: optional, so a missing metrics table or column
-           doesn't take down the whole dashboard */
-        let burnoutRisk = "LOW";
-        try {
-            const burnout = await Query(
-                `SELECT burnout_risk
-                 FROM metrics
-                 WHERE uid = ?
-                 ORDER BY day DESC, created_at DESC
-                 LIMIT 1`,
-                [uid]
-            );
-            burnoutRisk = burnout[0]?.burnout_risk || "LOW";
-        } catch (err) {
-            console.warn("Burnout query skipped:", err.message);
-        }
 
         /* LATEST MOOD */
         const moodRows = await Query(
@@ -135,7 +123,7 @@ router.get("/api/dashboard", async (req, res) => {
                 pending: Number(counts[0]?.pending || 0),
                 completed: Number(counts[0]?.completed || 0),
                 studyHours: Number(study[0]?.studyHours || 0),
-                burnout: burnoutRisk,
+                burnout: metrics.burnoutRisk,
             },
 
             mood: latestMood,

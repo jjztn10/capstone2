@@ -4,6 +4,8 @@ const router = express.Router();
 
 const { Query } = require("../database/db-helper");
 const { getUid, apiError } = require("../middleware/current-user");
+const { withTransaction } = require("../services/activity-rewards");
+const { refreshDailyMetrics } = require("../services/predictive-metrics");
 
 const VALID_MOODS = ["happy", "neutral", "sad", "stressed", "frustrated"];
 
@@ -205,10 +207,13 @@ router.post("/api/mood", async (req, res) => {
 
         if (columns.has("local_day")) addSql("local_day", "CURDATE()");
 
-        await Query(`
-            INSERT INTO mood_entries (${cols.join(", ")})
-            VALUES (${marks.join(", ")})
-        `, vals);
+        await withTransaction(async connection => {
+            await connection.execute(`
+                INSERT INTO mood_entries (${cols.join(", ")})
+                VALUES (${marks.join(", ")})
+            `, vals);
+            await refreshDailyMetrics(uid, connection);
+        });
 
         res.status(201).json({ success: true });
     } catch (err) {

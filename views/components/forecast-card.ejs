@@ -52,17 +52,16 @@
 
     let busy = false;
 
-    function renderStress(s) {
+    function renderStress(s, burnoutRisk) {
+        const risk = LEVEL[String(burnoutRisk || "").toLowerCase()];
+        $("fcLevel").textContent = risk ? "Burnout " + risk.text.toLowerCase() : "Burnout risk unavailable";
+        $("fcLevel").className = "badge " + (risk ? risk.cls : "badge-secondary");
+
         if (!s) {
             $("fcStress").textContent = "Log your mood for a few more days to see a forecast.";
             $("fcModel").textContent = "";
-            $("fcLevel").textContent = "";
             return;
         }
-
-        const lv = LEVEL[s.level] || LEVEL.low;
-        $("fcLevel").textContent = "Burnout " + lv.text.toLowerCase();
-        $("fcLevel").className = "badge " + lv.cls;
 
         $("fcStress").innerHTML =
             s.predicted.map(p => `
@@ -116,7 +115,7 @@
             const d = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(d.error || "Failed (" + res.status + ")");
 
-            renderStress(d.stress);
+            renderStress(d.stress, d.burnoutRisk);
             renderWeek(d.week);
             renderRisks(d.risks || []);
         } catch (e) {

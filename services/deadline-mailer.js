@@ -55,21 +55,47 @@ const warnedBadEmail = new Set(); // uids already warned about a bad address
 let accessToken = null;
 let accessTokenExpiresAt = 0;
 let accessTokenRequest = null;
+let reminderColumnsReady = null;
 
 function getMailer() {
     if (mailer) return mailer;
 
     if (
-        !process.env.MAIL_USER ||
-        !process.env.GMAIL_OAUTH_CLIENT_ID ||
-        !process.env.GMAIL_OAUTH_CLIENT_SECRET ||
-        !process.env.GMAIL_OAUTH_REFRESH_TOKEN
-    ) return null;
+        process.env.MAIL_USER &&
+        process.env.GMAIL_OAUTH_CLIENT_ID &&
+        process.env.GMAIL_OAUTH_CLIENT_SECRET &&
+        process.env.GMAIL_OAUTH_REFRESH_TOKEN
+    ) {
+        mailer = {
+            verify: verifyGmailApi,
+            sendMail: sendGmailApiMessage,
+        };
+        return mailer;
+    }
 
-    mailer = {
-        verify: verifyGmailApi,
-        sendMail: sendGmailApiMessage,
-    };
+    if (process.env.MAIL_USER && process.env.MAIL_APP_PASSWORD) {
+        const nodemailer = require("nodemailer");
+        const smtpPassword = String(process.env.MAIL_APP_PASSWORD).replace(/\s+/g, "");
+        const transporter = nodemailer.createTransport({
+            service: "gmail",
+            pool: true,
+            maxConnections: 1,
+            maxMessages: 50,
+            auth: {
+                user: String(process.env.MAIL_USER).trim(),
+                pass: smtpPassword,
+            },
+        });
+        mailer = {
+            verify: () => transporter.verify(),
+            sendMail: (message) => transporter.sendMail({
+                from: `"${process.env.MAIL_FROM_NAME || "SmartWork Planner"}" <${process.env.MAIL_USER}>`,
+                ...message,
+            }),
+        };
+        return mailer;
+    }
+
     return mailer;
 }
 
@@ -327,6 +353,45 @@ async function sendTestEmail(uid) {
     return user.email.trim();
 }
 
+async function sendTaskAssignedEmail(uid, task) {
+    const mail = getMailer();
+    if (!mail) return { sent: false, reason: "mail-not-configured" };
+
+    const rows = await Query(
+        `SELECT name, ${USER_EMAIL} AS email FROM users WHERE uid = ? LIMIT 1`,
+        [uid]
+    );
+    const user = rows[0];
+
+    if (!user || !isValidEmail(user.email)) {
+        return { sent: false, reason: "invalid-recipient" };
+    }
+
+    const deadline = task.deadline
+        ? `Deadline: ${whenText(task.deadline)}`
+        : "No deadline was set.";
+    const subjectName = task.subject ? ` (${task.subject})` : "";
+    const subject = `New task assigned: ${task.title}`;
+    const text =
+        `Hi ${user.name || "there"},\n\n` +
+        `A new task has been assigned to you: ${task.title}${subjectName}\n` +
+        `${deadline}\n\nOpen SmartWork to view and update the task.`;
+    const html = `
+        <div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;color:#1f2d26">
+            <h2 style="color:#2d5a3d">New task assigned</h2>
+            <p>Hi ${esc(user.name || "there")}, a new task has been assigned to you:</p>
+            <p><strong>${esc(task.title)}</strong>${esc(subjectName)}</p>
+            <p>${esc(deadline)}</p>
+            <p style="color:#6b7a72;font-size:13px">Open SmartWork to view and update the task.</p>
+        </div>`;
+
+    const info = await mail.sendMail({ to: user.email.trim(), subject, text, html });
+    if (info.accepted && info.accepted.length === 0) {
+        return { sent: false, reason: "recipient-not-accepted" };
+    }
+    return { sent: true, email: user.email.trim() };
+}
+
 async function sendDeadlineReminders() {
     const mail = getMailer();
     if (!mail) return { sent: 0, skipped: true };
@@ -338,6 +403,23 @@ async function sendDeadlineReminders() {
     running = true;
 
     try {
+        if (!reminderColumnsReady) {
+            reminderColumnsReady = Promise.all([
+                Query("ALTER TABLE tasks ADD COLUMN reminder_sent_at DATETIME NULL")
+                    .catch((error) => {
+                        if (error.code !== "ER_DUP_FIELDNAME") throw error;
+                    }),
+                Query("ALTER TABLE tasks ADD COLUMN reminded_deadline DATETIME NULL")
+                    .catch((error) => {
+                        if (error.code !== "ER_DUP_FIELDNAME") throw error;
+                    }),
+            ]).catch((error) => {
+                reminderColumnsReady = null;
+                throw error;
+            });
+        }
+        await reminderColumnsReady;
+
         // Open tasks due today or within the next WINDOW_HOURS hours
         // that have not been emailed for their current deadline
         const rows = await Query(`
@@ -459,13 +541,13 @@ function startDeadlineMailer() {
     const mail = getMailer();
     if (!mail) {
         console.log(
-            "Deadline mailer: off (set MAIL_USER, GMAIL_OAUTH_CLIENT_ID, GMAIL_OAUTH_CLIENT_SECRET, and GMAIL_OAUTH_REFRESH_TOKEN in the service environment)."
+            "Deadline mailer: off (set MAIL_USER plus MAIL_APP_PASSWORD, or Gmail OAuth credentials, in the service environment)."
         );
         return;
     }
 
     mail.verify().then(() => {
-        console.log("Deadline mailer: Gmail API OAuth token verified.");
+        console.log("Deadline mailer: Gmail sending credentials verified.");
     }).catch((error) => {
         if (isLoginError(error)) {
             pausedUntil = Date.now() + LOGIN_PAUSE_MS;
@@ -499,6 +581,7 @@ module.exports = {
     startDeadlineMailer,
     sendDeadlineReminders,
     sendTestEmail,
+    sendTaskAssignedEmail,
     verifyGmailApi,
     sendGmailApiMessage,
 };

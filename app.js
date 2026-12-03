@@ -41,6 +41,10 @@ const {
     userRouter: smartUserRouter,
     adminRouter: smartAdminRouter,
 } = require("./routes/smart");
+const {
+    userRouter: predictUserRouter,
+    adminRouter: predictAdminRouter,
+} = require("./routes/smart-predict");
 
 // Gmail reminders for tasks that are almost due
 const { startDeadlineMailer } = require("./services/deadline-mailer");
@@ -186,6 +190,8 @@ mustBeRouter(adminLeaderboardRouter, "routes/adminleaderboard.js");
 mustBeRouter(adminReportsRouter, "routes/adminreports.js");
 mustBeRouter(smartUserRouter, "routes/smart.js (userRouter)");
 mustBeRouter(smartAdminRouter, "routes/smart.js (adminRouter)");
+mustBeRouter(predictUserRouter, "routes/smart-predict.js (userRouter)");
+mustBeRouter(predictAdminRouter, "routes/smart-predict.js (adminRouter)");
 
 // ==========================================
 // PUBLIC ROUTES (no login needed)
@@ -248,6 +254,7 @@ app.use("/userdashboard", requireLogin, requireRole("user"));
 // dashboard router so a catch-all or auth redirect in that router
 // can't swallow /api/team/* or /api/reports
 // ==========================================
+app.use("/admindashboard", predictAdminRouter);
 app.use("/admindashboard", smartAdminRouter);
 app.use("/admindashboard", adminReportsRouter);
 app.use("/admindashboard", adminDashboardRouter);
@@ -263,6 +270,7 @@ app.use("/userdashboard", moodRoutes);
 app.use("/userdashboard", analyticsRoutes);
 app.use("/userdashboard", leaderboardRoutes);
 app.use("/userdashboard", profileRoutes);
+app.use("/userdashboard", predictUserRouter);
 app.use("/userdashboard", smartUserRouter);
 
 // ==========================================

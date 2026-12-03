@@ -14,6 +14,7 @@
     "morgan": "^1.12.1",
     "mysql2": "^3.24.6",
     "node-cron": "^4.6.0",
+    "nodemailer": "^7.0.13",
     "startbootstrap-sb-admin-2": "^4.1.4"
   },
   "name": "capstone2",
@@ -21,7 +22,7 @@
   "description": "",
   "main": "app.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test test/*.test.js",
     "dev": "nodemon ./bin/www",
     "start": "node ./bin/www"
   },

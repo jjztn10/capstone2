@@ -1,7 +1,7 @@
 const express = require("express");
 const router = express.Router();
 
-const MODEL = "gemini-2.5-flash"; // check AI Studio if this name stops working
+const MODEL = "gemini-2.5-flash-lite";
 
 router.post("/", async (req, res) => {
   const { messages = [], tasks = [], mood = "unknown" } = req.body;

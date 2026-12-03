@@ -2,6 +2,8 @@ const express = require("express");
 const { Query } = require("../database/db-helper");
 const { getUid, apiError } = require("../middleware/current-user");
 const E = require("../services/predict-engine");
+const { withTransaction } = require("../services/activity-rewards");
+const { refreshDailyMetrics } = require("../services/predictive-metrics");
 
 const userRouter = express.Router();
 const adminRouter = express.Router();
@@ -48,6 +50,9 @@ async function onTimeRateFor(uid) {
 userRouter.get("/api/forecast", async (req, res) => {
     try {
         const uid = getUid(req);
+        const metrics = await withTransaction(connection =>
+            refreshDailyMetrics(uid, connection)
+        );
 
         const [open, sRows, rate] = await Promise.all([
             Query(`SELECT * FROM tasks WHERE uid = ? AND status <> 'Completed'`, [uid]),
@@ -77,7 +82,8 @@ userRouter.get("/api/forecast", async (req, res) => {
             stress: E.forecastStress(points, 3),
             risks,
             week: E.weekLoad(open, stress),
-            onTimeRate: rate == null ? null : Number(rate.toFixed(2))
+            onTimeRate: rate == null ? null : Number(rate.toFixed(2)),
+            burnoutRisk: metrics.burnoutRisk
         });
     } catch (err) {
         apiError(res, err);

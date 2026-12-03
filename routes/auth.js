@@ -24,19 +24,33 @@ async function loadAccess(roleId) {
   const [role] = await Query("SELECT mr_name FROM master_roles WHERE mr_id = ?", [roleId]);
   const permissions = {};
 
-  try {
-    const rows = await Query(
-      `SELECT rt.mr_name AS route_name, p.mrp_permission AS permission
-       FROM master_role_permission p
-       INNER JOIN master_routes rt ON rt.mr_id = p.mrp_route_id
-       WHERE p.mrp_role_id = ?`,
-      [roleId]
-    );
-    for (const r of rows) permissions[normalize(r.route_name)] = r.permission;
-  } catch (err) {
-    // permission tables not created yet: log in with no permissions
-    console.warn("Permissions not loaded:", err.code || err.message);
+  const permissionTables = ["master_role_permission", "master_routes"];
+  const existingTables = await Query(
+    `SELECT TABLE_NAME
+     FROM information_schema.TABLES
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (?, ?)`,
+    permissionTables
+  );
+  const existingTableNames = new Set(
+    existingTables.map((table) => String(table.TABLE_NAME).toLowerCase())
+  );
+  const missingTables = permissionTables.filter(
+    (table) => !existingTableNames.has(table)
+  );
+
+  if (missingTables.length) {
+    console.warn(`Permissions not loaded: missing table(s) ${missingTables.join(", ")}.`);
+    return { roleName: role?.mr_name ?? "", permissions };
   }
+
+  const rows = await Query(
+    `SELECT rt.mr_name AS route_name, p.mrp_permission AS permission
+     FROM master_role_permission p
+     INNER JOIN master_routes rt ON rt.mr_id = p.mrp_route_id
+     WHERE p.mrp_role_id = ?`,
+    [roleId]
+  );
+  for (const r of rows) permissions[normalize(r.route_name)] = r.permission;
 
   return { roleName: role?.mr_name ?? "", permissions };
 }

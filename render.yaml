@@ -27,6 +27,26 @@ services:
         value: "true"
       - key: MONGODB_URL
         sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash-lite
+      - key: MAIL_USER
+        sync: false
+      - key: MAIL_APP_PASSWORD
+        sync: false
+      - key: GMAIL_OAUTH_CLIENT_ID
+        sync: false
+      - key: GMAIL_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: GMAIL_OAUTH_REFRESH_TOKEN
+        sync: false
+      - key: MAIL_FROM_NAME
+        value: SmartWork Planner
+      - key: MAIL_RUN_ON_START
+        value: "true"
+      - key: MAIL_CRON
+        value: "*/15 * * * *"
       - key: _ENCRYPTION_ALGORITHM
         sync: false
       - key: _ENCRYPTION_IV

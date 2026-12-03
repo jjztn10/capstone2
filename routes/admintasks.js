@@ -1,6 +1,14 @@
 const express = require("express");
 const crypto = require("crypto");
 const { Query } = require("../database/db-helper");
+const {
+  awardTaskCompletion,
+  completeTaskInTransaction,
+  isCompletedStatus,
+  withTransaction,
+} = require("../services/activity-rewards");
+const { refreshDailyMetrics } = require("../services/predictive-metrics");
+const { sendTaskAssignedEmail } = require("../services/deadline-mailer");
 
 const router = express.Router();
 router.use(express.json()); // harmless if already applied upstream
@@ -179,14 +187,46 @@ router.post(
     const weight = parseNumber(b.weight, "Weight", 1);
 
     const id = crypto.randomUUID();
-    await Query(
-      `INSERT INTO tasks
-         (id, uid, title, description, subject, deadline,
-          estimated_hours, weight, priority_score, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
-      [id, uid, title, description, subject, deadline, hours, weight, SCORE_FOR[priority], status]
-    );
-    res.status(201).json({ id, title });
+    const inserted = await withTransaction(async (connection) => {
+      const shouldComplete = isCompletedStatus(status);
+      const initialStatus = shouldComplete
+        ? statuses.find((candidate) => !isCompletedStatus(candidate))
+        : status;
+      if (!initialStatus) {
+        throw httpError("A task cannot be completed because no open task status is available.", 500);
+      }
+
+      await connection.execute(
+        `INSERT INTO tasks
+           (id, uid, title, description, subject, deadline,
+            estimated_hours, weight, priority_score, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+        [id, uid, title, description, subject, deadline, hours, weight, SCORE_FOR[priority], initialStatus]
+      );
+      const completion = shouldComplete
+        ? await completeTaskInTransaction(connection, uid, id)
+        : null;
+      const metrics = await refreshDailyMetrics(uid, connection);
+      return { completion, metrics };
+    });
+    let emailStatus = { sent: false, reason: "mail-not-configured" };
+    try {
+      emailStatus = await sendTaskAssignedEmail(uid, {
+        title,
+        subject,
+        deadline,
+      });
+    } catch (emailError) {
+      console.error("Could not send task assignment email:", emailError.message);
+      emailStatus = { sent: false, reason: "send-failed" };
+    }
+    res.status(201).json({
+      id,
+      title,
+      points_awarded: inserted.completion?.pointsAwarded || 0,
+      burnout_risk: inserted.metrics.burnoutRisk,
+      email_sent: emailStatus.sent,
+    });
   })
 );
 
@@ -198,7 +238,7 @@ router.put(
   h(async (req, res) => {
     const b = req.body || {};
     const existing = await Query(
-      "SELECT priority_score FROM tasks WHERE id = ? LIMIT 1",
+      "SELECT priority_score, status, uid FROM tasks WHERE id = ? LIMIT 1",
       [req.params.id]
     );
     if (!existing.length) return res.status(404).json({ error: "Task not found." });
@@ -242,14 +282,13 @@ router.put(
       sets.push("weight = ?");
       vals.push(parseNumber(b.weight, "Weight", 1));
     }
+    let requestedStatus;
     if (b.status !== undefined) {
-      const status = String(b.status).trim();
+      requestedStatus = String(b.status).trim();
       const statuses = await getStatuses();
-      if (!status || (statuses.length && !statuses.includes(status))) {
+      if (!requestedStatus || (statuses.length && !statuses.includes(requestedStatus))) {
         throw httpError("Invalid status.");
       }
-      sets.push("status = ?");
-      vals.push(status);
     }
     // only overwrite the score when the label actually changed
     if (b.priority !== undefined && SCORE_FOR[b.priority] !== undefined) {
@@ -259,14 +298,78 @@ router.put(
       }
     }
 
-    if (!sets.length) return res.json({ success: true, unchanged: true });
-    sets.push("updated_at = NOW()");
+    if (!sets.length && requestedStatus === undefined) {
+      return res.json({ success: true, unchanged: true });
+    }
 
-    await Query(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?`, [
-      ...vals,
-      req.params.id,
-    ]);
-    res.json({ success: true });
+    const result = await withTransaction(async (connection) => {
+      const [locked] = await connection.execute(
+        "SELECT status, uid FROM tasks WHERE id = ? FOR UPDATE",
+        [req.params.id]
+      );
+      if (!locked.length) return { found: false };
+
+      const oldUid = String(locked[0].uid);
+      const newUid = b.uid === undefined ? oldUid : String(b.uid).trim();
+      const completing =
+        requestedStatus !== undefined &&
+        isCompletedStatus(requestedStatus) &&
+        !isCompletedStatus(locked[0].status);
+      const updateSets = [...sets];
+      const updateVals = [...vals];
+
+      if (requestedStatus !== undefined && !completing) {
+        updateSets.push("status = ?");
+        updateVals.push(requestedStatus);
+      }
+
+      if (
+        requestedStatus !== undefined &&
+        !isCompletedStatus(requestedStatus)
+      ) {
+        const [columns] = await connection.execute(`
+          SELECT COUNT(*) AS count
+          FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE()
+            AND TABLE_NAME = 'tasks'
+            AND COLUMN_NAME = 'completed_at'
+        `);
+        if (Number(columns[0]?.count || 0) > 0) {
+          updateSets.push("completed_at = NULL");
+        }
+      }
+
+      let completion = null;
+      if (updateSets.length) {
+        updateSets.push("updated_at = NOW()");
+        await connection.execute(
+          `UPDATE tasks SET ${updateSets.join(", ")} WHERE id = ?`,
+          [...updateVals, req.params.id]
+        );
+      }
+
+      if (completing) {
+        completion = await completeTaskInTransaction(connection, newUid, req.params.id);
+      }
+
+      const oldMetrics = await refreshDailyMetrics(oldUid, connection);
+      const newMetrics = newUid === oldUid
+        ? oldMetrics
+        : await refreshDailyMetrics(newUid, connection);
+      return {
+        found: true,
+        completion,
+        burnoutRisk: newMetrics.burnoutRisk,
+      };
+    });
+
+    if (!result.found) return res.status(404).json({ error: "Task not found." });
+    res.json({
+      success: true,
+      points_awarded: result.completion?.pointsAwarded || 0,
+      study_streak: result.completion?.studyStreak,
+      burnout_risk: result.burnoutRisk,
+    });
   })
 );
 
@@ -276,9 +379,19 @@ router.put(
 router.delete(
   "/:id",
   h(async (req, res) => {
-    const result = await Query("DELETE FROM tasks WHERE id = ?", [req.params.id]);
-    if (!result.affectedRows) return res.status(404).json({ error: "Task not found." });
-    res.json({ success: true });
+    const result = await withTransaction(async (connection) => {
+      const [rows] = await connection.execute(
+        "SELECT uid FROM tasks WHERE id = ? FOR UPDATE",
+        [req.params.id]
+      );
+      if (!rows.length) return { found: false };
+
+      await connection.execute("DELETE FROM tasks WHERE id = ?", [req.params.id]);
+      const metrics = await refreshDailyMetrics(String(rows[0].uid), connection);
+      return { found: true, burnoutRisk: metrics.burnoutRisk };
+    });
+    if (!result.found) return res.status(404).json({ error: "Task not found." });
+    res.json({ success: true, burnout_risk: result.burnoutRisk });
   })
 );
 

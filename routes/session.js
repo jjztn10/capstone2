@@ -4,6 +4,11 @@ const router = express.Router();
 
 const { Query } = require("../database/db-helper");
 const { getUid, apiError } = require("../middleware/current-user");
+const {
+    completeTaskInTransaction,
+    withTransaction
+} = require("../services/activity-rewards");
+const { refreshDailyMetrics } = require("../services/predictive-metrics");
 
 /* ==========================================================
    HELPERS
@@ -219,36 +224,52 @@ router.put("/api/session/stop", async (req, res) => {
             return res.status(400).json({ error: "session_id is required." });
         }
 
-        // find the running session (and its task) first
-        const running = await Query(`
-            SELECT task_id
-            FROM study_sessions
-            WHERE \`${pk}\` = ? AND uid = ? AND ended_at IS NULL
-            LIMIT 1
-        `, [session_id, uid]);
+        const result = await withTransaction(async connection => {
+            const [running] = await connection.execute(`
+                SELECT task_id
+                FROM study_sessions
+                WHERE \`${pk}\` = ? AND uid = ? AND ended_at IS NULL
+                LIMIT 1
+                FOR UPDATE
+            `, [session_id, uid]);
 
-        if (!running.length) {
+            if (!running.length) return { found: false };
+
+            const [updated] = await connection.execute(`
+                UPDATE study_sessions
+                SET ended_at = NOW(),
+                    duration_minutes = ROUND(TIMESTAMPDIFF(SECOND, started_at, NOW()) / 60, 2)
+                WHERE \`${pk}\` = ? AND uid = ? AND ended_at IS NULL
+            `, [session_id, uid]);
+
+            if (!updated.affectedRows) {
+                throw new Error("The study session could not be ended.");
+            }
+
+            const taskCompletion = running[0].task_id
+                ? await completeTaskInTransaction(connection, uid, running[0].task_id)
+                : null;
+            const metrics = await refreshDailyMetrics(uid, connection);
+
+            return {
+                found: true,
+                taskCompleted: !!taskCompletion?.found,
+                reward: taskCompletion,
+                burnoutRisk: metrics.burnoutRisk
+            };
+        });
+
+        if (!result.found) {
             return res.status(404).json({ error: "No running session found." });
         }
 
-        await Query(`
-            UPDATE study_sessions
-            SET ended_at = NOW(),
-                duration_minutes = ROUND(TIMESTAMPDIFF(SECOND, started_at, NOW()) / 60, 2)
-            WHERE \`${pk}\` = ? AND uid = ? AND ended_at IS NULL
-        `, [session_id, uid]);
-
-        // ending the session completes its task automatically
-        // (if your tasks table has a completed_at column, add: , completed_at = NOW())
-        if (running[0].task_id) {
-            await Query(`
-                UPDATE tasks
-                SET status = 'completed'
-                WHERE id = ? AND uid = ?
-            `, [running[0].task_id, uid]);
-        }
-
-        res.json({ success: true, task_completed: !!running[0].task_id });
+        res.json({
+            success: true,
+            task_completed: result.taskCompleted,
+            points_awarded: result.reward?.pointsAwarded || 0,
+            study_streak: result.reward?.studyStreak,
+            burnout_risk: result.burnoutRisk
+        });
     } catch (err) {
         apiError(res, err);
     }
