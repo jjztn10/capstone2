@@ -1,5 +1,6 @@
 const express = require("express");
 const crypto = require("crypto");
+const multer = require("multer");
 const router = express.Router();
 
 const { Query } = require("../database/db-helper");
@@ -12,6 +13,7 @@ const {
 } = require("../services/activity-rewards");
 const { refreshDailyMetrics } = require("../services/predictive-metrics");
 const { sendTaskAssignedEmail } = require("../services/deadline-mailer");
+const { extractTaskDrafts } = require("../services/task-extractor");
 
 /* ==========================================================
    HELPERS
@@ -37,6 +39,58 @@ const PRIORITY_LABEL_SQL = `
     END
 `;
 
+const MAX_SOURCE_TEXT = 20000;
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+const ACCEPTED_MIME_TYPES = new Set([
+    "application/pdf",
+    "image/jpeg",
+    "image/png",
+    "image/webp"
+]);
+
+const parseTaskUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: MAX_UPLOAD_BYTES, files: 1, fields: 2, fieldSize: MAX_SOURCE_TEXT },
+    fileFilter(req, file, callback) {
+        if (!ACCEPTED_MIME_TYPES.has(file.mimetype)) {
+            const error = new Error("Upload a PDF, JPEG, PNG, or WebP file.");
+            error.status = 415;
+            return callback(error);
+        }
+        callback(null, true);
+    }
+}).single("material");
+
+function handleTaskUpload(req, res, next) {
+    parseTaskUpload(req, res, error => {
+        if (!error) return next();
+        const status = error.code === "LIMIT_FILE_SIZE" ? 413 : error.status || 400;
+        res.status(status).json({
+            error: error.code === "LIMIT_FILE_SIZE"
+                ? "The file must be 8 MB or smaller."
+                : error.message
+        });
+    });
+}
+
+const extractionRequests = new Map();
+function extractionRateLimited(uid) {
+    const now = Date.now();
+    const recent = (extractionRequests.get(uid) || []).filter(time => now - time < 60000);
+    recent.push(now);
+    extractionRequests.set(uid, recent);
+    return recent.length > 5;
+}
+
+setInterval(() => {
+    const now = Date.now();
+    for (const [uid, times] of extractionRequests) {
+        const recent = times.filter(time => now - time < 60000);
+        if (recent.length) extractionRequests.set(uid, recent);
+        else extractionRequests.delete(uid);
+    }
+}, 5 * 60 * 1000).unref();
+
 /* Deadline in, "YYYY-MM-DD HH:mm:ss" out (or null).
    Accepts:  2026-11-28
              2026-11-28 15:30        2026-11-28T15:30
@@ -60,6 +114,10 @@ function clean(body = {}) {
     if (!title) return { error: "Title is required." };
 
     const priority = PRIORITY_TO_SCORE[body.priority] ? body.priority : "Medium";
+    const effort = Number(body.effort ?? 3);
+    if (!Number.isInteger(effort) || effort < 1 || effort > 5) {
+        return { error: "Effort must be a whole number from 1 to 5." };
+    }
 
     return {
         data: {
@@ -69,7 +127,8 @@ function clean(body = {}) {
             priority,
             score: PRIORITY_TO_SCORE[priority],
             status: STATUS_TO_DB[body.status] || "pending",
-            deadline: cleanDeadline(body.deadline)
+            deadline: cleanDeadline(body.deadline),
+            effort
         }
     };
 }
@@ -82,6 +141,13 @@ function requireUid(req, res) {
         res.status(401).json({ error: "Please log in again." });
         return null;
     }
+}
+
+function requireTaskUser(req, res, next) {
+    const uid = requireUid(req, res);
+    if (uid === null) return;
+    req.taskUid = uid;
+    next();
 }
 
 // The smart panels (on-time rate, productivity) need tasks.completed_at.
@@ -143,6 +209,7 @@ router.get("/api/tasks", async (req, res) => {
                 tasks.title,
                 tasks.subject,
                 tasks.description,
+                COALESCE(NULLIF(tasks.estimated_hours, 0), NULLIF(tasks.weight, 0), 3) AS effort,
                 ${PRIORITY_LABEL_SQL} AS priority,
                 DATE_FORMAT(tasks.deadline, '%Y-%m-%dT%H:%i:%s') AS deadline,
                 CASE
@@ -170,6 +237,43 @@ router.get("/api/tasks", async (req, res) => {
 });
 
 /* ==========================================================
+   EXTRACT TASK DRAFTS FROM PASTED TEXT OR A DOCUMENT
+========================================================== */
+
+router.post("/api/tasks/extract", requireTaskUser, handleTaskUpload, async (req, res) => {
+    try {
+        const uid = req.taskUid;
+
+        if (req.body?.consent !== "yes") {
+            return res.status(400).json({
+                error: "Confirm that you want to send this material to Google Gemini."
+            });
+        }
+
+        const text = String(req.body?.text || "").trim();
+        if (text.length > MAX_SOURCE_TEXT) {
+            return res.status(413).json({ error: "Pasted text must be 20,000 characters or fewer." });
+        }
+        if (!text && !req.file) {
+            return res.status(400).json({ error: "Paste announcement text or choose a PDF/image." });
+        }
+        if (extractionRateLimited(uid)) {
+            return res.status(429).json({ error: "Too many extraction requests. Please wait a minute." });
+        }
+
+        const tasks = await extractTaskDrafts({ text, file: req.file || null });
+        res.set("Cache-Control", "no-store");
+        res.json({ tasks });
+    } catch (err) {
+        const status = err.status || 500;
+        if (status >= 500) console.error("Task extraction failed:", err.message);
+        res.status(status).json({
+            error: status === 500 ? "Task extraction failed. Please try again." : err.message
+        });
+    }
+});
+
+/* ==========================================================
    ADD TASK
 ========================================================== */
 
@@ -187,14 +291,15 @@ router.post("/api/tasks", async (req, res) => {
             const initialStatus = data.status === "completed" ? "pending" : data.status;
             await connection.execute(`
                 INSERT INTO tasks
-                    (id, uid, title, subject, description, priority_score, status, deadline, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())
+                    (id, uid, title, subject, description, estimated_hours, priority_score, status, deadline, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
             `, [
                 id,
                 uid,
                 data.title,
                 data.subject,
                 data.description,
+                data.effort,
                 data.score,
                 initialStatus,
                 data.deadline
@@ -288,6 +393,7 @@ router.put("/api/tasks/:id", async (req, res) => {
             data.title,
             data.subject,
             data.description,
+            data.effort,
             data.priority,
             data.score,
             data.status,
@@ -310,6 +416,7 @@ router.put("/api/tasks/:id", async (req, res) => {
                 SET title = ?,
                     subject = ?,
                     description = ?,
+                    estimated_hours = ?,
                     priority_score = IF(? = (${PRIORITY_LABEL_SQL}), priority_score, ?),
                     status = ?,
                     deadline = ?${stampSql}

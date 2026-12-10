@@ -76,6 +76,33 @@
 
     </div>
 
+    <!-- Pending and overdue task calendar -->
+    <div class="card shadow mb-4" id="taskCalendar">
+        <div class="card-header py-3 d-flex flex-wrap justify-content-between align-items-center">
+            <h6 class="m-0 font-weight-bold text-success">Task Calendar</h6>
+            <div class="calendar-controls" role="group" aria-label="Calendar month navigation">
+                <button type="button" class="btn btn-light btn-sm" id="calendarPrevious" aria-label="Previous month">
+                    <span aria-hidden="true">&lsaquo;</span>
+                </button>
+                <span id="calendarMonth" aria-live="polite"></span>
+                <button type="button" class="btn btn-light btn-sm" id="calendarNext" aria-label="Next month">
+                    <span aria-hidden="true">&rsaquo;</span>
+                </button>
+            </div>
+        </div>
+        <div class="card-body">
+            <div class="calendar-legend" aria-label="Task status legend">
+                <span><i class="calendar-legend-dot pending" aria-hidden="true"></i> Pending</span>
+                <span><i class="calendar-legend-dot overdue" aria-hidden="true"></i> Overdue</span>
+                <span><i class="calendar-legend-dot completed" aria-hidden="true"></i> Completed</span>
+            </div>
+            <div class="task-calendar-grid" id="calendarGrid" role="group" aria-label="Tasks by due date"></div>
+            <p class="calendar-empty text-muted text-center mb-0 d-none" id="calendarEmptyMessage">
+                No tasks due this month.
+            </p>
+        </div>
+    </div>
+
     <!-- Recent Tasks -->
     <div class="card shadow">
 

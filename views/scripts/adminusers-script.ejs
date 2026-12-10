@@ -229,6 +229,8 @@
         <tr>
           <td>${esc(u.name || "-")}</td>
           <td>${esc(u.email)}</td>
+          <td>${esc(u.course || "-")}</td>
+          <td>${esc(u.section || "-")}</td>
           <td>${esc(u.study_streak)}</td>
           <td>${esc(u.total_points)}</td>
           <td>${esc(u.weekly_points)}</td>
@@ -236,7 +238,8 @@
           <td class="text-nowrap">
             <button type="button" class="btn btn-sm btn-outline-success"
                     data-edit-user="${esc(u.uid)}"
-                    data-name="${esc(u.name)}" data-email="${esc(u.email)}">Edit</button>
+                    data-name="${esc(u.name)}" data-email="${esc(u.email)}"
+                    data-course="${esc(u.course)}" data-section="${esc(u.section)}">Edit</button>
             <button type="button" class="btn btn-sm btn-outline-danger"
                     data-delete-user="${esc(u.uid)}"
                     data-label="${esc(u.name || u.email)}">Delete</button>
@@ -244,7 +247,7 @@
         </tr>`,
             )
             .join("")
-        : '<tr><td colspan="7" class="text-center text-muted py-4">No users found.</td></tr>';
+        : '<tr><td colspan="9" class="text-center text-muted py-4">No users found.</td></tr>';
     }
 
     async function load() {
@@ -275,6 +278,8 @@
         const name = $("addName").value.trim();
         const email = $("addEmail").value.trim();
         const password = $("addPassword").value;
+        const course = $("addCourse").value;
+        const section = $("addSection").value;
 
         if (!password) {
           return notify("warning", "Password is required");
@@ -296,7 +301,7 @@
         try {
           const created = await request("", {
             method: "POST",
-            body: JSON.stringify({ name, email, password }),
+            body: JSON.stringify({ name, email, password, course, section }),
           });
           form.reset();
           resetPasswordEyes();
@@ -338,7 +343,12 @@
         if (!ok) return;
 
         try {
-          const body = { name, email };
+          const body = {
+            name,
+            email,
+            course: $("editCourse").value,
+            section: $("editSection").value,
+          };
           if (password) body.password = password;
           await request("/" + encodeURIComponent($("editUid").value), {
             method: "PUT",
@@ -368,6 +378,8 @@
         $("editUid").value = edit.dataset.editUser;
         $("editName").value = edit.dataset.name || "";
         $("editEmail").value = edit.dataset.email || "";
+        $("editCourse").value = edit.dataset.course || "";
+        $("editSection").value = edit.dataset.section || "";
         $("editPassword").value = "";
         $("editConfirm").value = "";
         setupPasswordEyes();

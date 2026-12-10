@@ -39,6 +39,8 @@
             <tr>
               <th>Name</th>
               <th>Email</th>
+              <th>Course</th>
+              <th>Section</th>
               <th>Streak</th>
               <th>Total Points</th>
               <th>Weekly Points</th>
@@ -48,7 +50,7 @@
           </thead>
           <tbody id="usersTableBody">
             <tr>
-              <td colspan="7" class="text-center text-muted py-4">
+              <td colspan="9" class="text-center text-muted py-4">
                 <i class="fas fa-spinner fa-spin mr-2"></i>Loading users...
               </td>
             </tr>
@@ -83,6 +85,27 @@
           <div class="form-group">
             <label for="addEmail">Email Address</label>
             <input id="addEmail" name="email" type="email" class="form-control" placeholder="example@email.com" required />
+          </div>
+
+          <div class="form-row">
+            <div class="form-group col-md-8">
+              <label for="addCourse">Course</label>
+              <select id="addCourse" name="course" class="form-control" required>
+                <option value="">Select course...</option>
+                <option value="BSTM">BSTM (Bachelor of Science in Tourism Management)</option>
+                <option value="BSE">BSE (Bachelor of Secondary Education)</option>
+                <option value="BSIS">BSIS (Bachelor of Science in Information Systems)</option>
+              </select>
+            </div>
+            <div class="form-group col-md-4">
+              <label for="addSection">Section</label>
+              <select id="addSection" name="section" class="form-control" required>
+                <option value="">Select...</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+              </select>
+            </div>
           </div>
 
           <div class="form-group">
@@ -156,6 +179,27 @@
           <div class="form-group">
             <label for="editEmail">Email Address</label>
             <input id="editEmail" name="email" type="email" class="form-control" placeholder="example@email.com" required />
+          </div>
+
+          <div class="form-row">
+            <div class="form-group col-md-8">
+              <label for="editCourse">Course</label>
+              <select id="editCourse" name="course" class="form-control" required>
+                <option value="">Select course...</option>
+                <option value="BSTM">BSTM (Bachelor of Science in Tourism Management)</option>
+                <option value="BSE">BSE (Bachelor of Secondary Education)</option>
+                <option value="BSIS">BSIS (Bachelor of Science in Information Systems)</option>
+              </select>
+            </div>
+            <div class="form-group col-md-4">
+              <label for="editSection">Section</label>
+              <select id="editSection" name="section" class="form-control" required>
+                <option value="">Select...</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+              </select>
+            </div>
           </div>
 
           <div class="form-group">

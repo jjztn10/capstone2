@@ -30,7 +30,7 @@ router.get("/api/profile", async (req, res) => {
         const uid = getUid(req);
 
         const rows = await Query(`
-            SELECT uid, name, email, study_streak, total_points, weekly_points, created_at
+            SELECT uid, name, email, course, section, study_streak, total_points, weekly_points, created_at
             FROM users
             WHERE uid = ?
             LIMIT 1

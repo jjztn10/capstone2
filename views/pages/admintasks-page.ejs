@@ -9,6 +9,11 @@
         <p>Monitor, edit, and manage student workloads, deadlines, and progress.</p>
       </div>
     </div>
+    <div class="sw-header-actions">
+      <button id="btnAddTask" type="button" class="btn btn-primary shadow-sm">
+        <i class="fas fa-plus mr-2"></i>Add Task
+      </button>
+    </div>
   </div>
 
   <!-- SUMMARY CARDS -->
@@ -224,15 +229,30 @@
               </div>
               <div class="card-body">
                 <div class="form-row">
-                  <div class="form-group col-md-6">
+                  <div class="form-group col-md-6" id="taskUserAssignmentField">
                     <label for="taskUser">Assigned To</label>
                     <select id="taskUser" class="form-control" required></select>
+                  </div>
+                  <div class="form-group col-md-6 d-none" id="taskCourseAssignmentField">
+                    <label for="taskCourse">Course</label>
+                    <select id="taskCourse" class="form-control">
+                      <option value="">Select course...</option>
+                    </select>
+                  </div>
+                  <div class="form-group col-md-6 d-none" id="taskSectionAssignmentField">
+                    <label for="taskSection">Section</label>
+                    <select id="taskSection" class="form-control">
+                      <option value="">Select section...</option>
+                    </select>
                   </div>
                   <div class="form-group col-md-6">
                     <label for="taskSubject">Subject / Category</label>
                     <input id="taskSubject" type="text" class="form-control" maxlength="120" placeholder="Example: Capstone, Thesis, Programming" />
                   </div>
                 </div>
+                <small class="form-text text-muted d-none" id="taskCohortHelp">
+                  Manual tasks use this default cohort. AI drafts can target a different course and section per task.
+                </small>
               </div>
             </div>
 
@@ -253,7 +273,7 @@
                       <option value="Low">🟢 Low</option>
                     </select>
                   </div>
-                  <div class="form-group col-md-4">
+                  <div class="form-group col-md-4" id="taskStatusField">
                     <label for="taskStatus">Status</label>
                     <select id="taskStatus" class="form-control"></select>
                   </div>
@@ -285,14 +305,74 @@
                 </div>
               </div>
             </div>
+
+            <div class="card shadow-sm mt-4 d-none" id="adminTaskAiCapture">
+              <div class="card-header">
+                <h6 class="font-weight-bold text-success mb-0">
+                  <i class="fas fa-magic mr-2"></i>AI Task Capture
+                </h6>
+              </div>
+              <div class="card-body">
+                <p class="text-muted">
+                  Paste assignment instructions or upload a PDF or image. Review and select the task drafts before assigning them.
+                </p>
+                <div class="form-group">
+                  <label for="adminTaskImportText">Announcement or assignment text</label>
+                  <textarea id="adminTaskImportText" class="form-control" rows="4" maxlength="20000"
+                            placeholder="Paste the assignment details here..."></textarea>
+                  <small class="form-text text-muted">Up to 20,000 characters. Text or a file is required.</small>
+                </div>
+                <div class="form-group">
+                  <label for="adminTaskImportFile">Or choose one file</label>
+                  <input type="file" id="adminTaskImportFile" class="form-control-file"
+                         accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp">
+                  <small class="form-text text-muted">PDF, JPEG, PNG, or WebP; maximum 8 MB.</small>
+                </div>
+                <div class="form-group form-check">
+                  <input type="checkbox" class="form-check-input" id="adminTaskImportConsent">
+                  <label class="form-check-label" for="adminTaskImportConsent">
+                    I consent to send this material to Google Gemini and have removed confidential or sensitive details.
+                  </label>
+                </div>
+                <button type="button" class="btn btn-outline-success" id="adminTaskExtractButton">
+                  <i class="fas fa-magic mr-1"></i>Extract task drafts
+                </button>
+                <p class="small mt-3 mb-0" id="adminTaskImportStatus" role="status" aria-live="polite"></p>
+
+                <section class="mt-4" id="adminTaskImportReview" aria-labelledby="adminTaskImportReviewTitle" hidden>
+                  <h6 class="font-weight-bold" id="adminTaskImportReviewTitle">Review task drafts</h6>
+                  <p class="small text-muted">Edit the extracted details and select which tasks to assign to this cohort.</p>
+                  <div class="table-responsive">
+                    <table class="table table-sm table-bordered">
+                      <thead class="thead-light">
+                        <tr>
+                          <th scope="col">Add</th>
+                          <th scope="col">Task</th>
+                          <th scope="col">Subject</th>
+                          <th scope="col">Course</th>
+                          <th scope="col">Section</th>
+                          <th scope="col">Deadline</th>
+                          <th scope="col">Effort</th>
+                          <th scope="col">Priority</th>
+                        </tr>
+                      </thead>
+                      <tbody id="adminTaskImportRows"></tbody>
+                    </table>
+                  </div>
+                </section>
+                <p class="small text-muted mt-3 mb-0">
+                  Source material is sent to Google Gemini for extraction and is not stored by the extraction endpoint.
+                </p>
+              </div>
+            </div>
           </div>
 
           <div class="modal-footer bg-light">
             <button type="button" class="btn btn-secondary px-4" data-dismiss="modal" data-bs-dismiss="modal">
               <i class="fas fa-times mr-2"></i>Cancel
             </button>
-            <button type="submit" class="btn btn-primary px-4">
-              <i class="fas fa-save mr-2"></i>Save Changes
+            <button type="submit" class="btn btn-primary px-4" id="taskFormSubmit">
+              <i class="fas fa-save mr-2"></i><span id="taskFormSubmitLabel">Save Changes</span>
             </button>
           </div>
 

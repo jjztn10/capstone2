@@ -1,0 +1,185 @@
+<script>
+(() => {
+    "use strict";
+
+    const API = "/userdashboard/api/planner";
+    const $ = id => document.getElementById(id);
+    const esc = value => String(value ?? "").replace(/[&<>"']/g, char =>
+        ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+    const weather = {
+        sunny: { icon: "fa-sun", label: "Sunny" },
+        cloudy: { icon: "fa-cloud", label: "Cloudy" },
+        stormy: { icon: "fa-cloud-showers-heavy", label: "Stormy" }
+    };
+    const dayLabel = ahead => ahead === 1 ? "Tomorrow" : `In ${ahead} days`;
+    const rescueInput = taskId => Array.from(document.querySelectorAll("[data-rescue-id]"))
+        .find(input => input.dataset.rescueId === String(taskId));
+
+    let planner = null;
+    let rescue = null;
+    let applied = false;
+
+    async function load() {
+        const response = await fetch(API, {
+            credentials: "same-origin",
+            cache: "no-store"
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+        planner = data;
+        rescue = null;
+        applied = false;
+        $("spRescuePanel").hidden = true;
+        $("spUndo").hidden = true;
+        $("spStatus").textContent = "";
+        render();
+    }
+
+    function renderTaskList(id, tasks, emptyText) {
+        const list = $(id);
+        list.innerHTML = tasks.length
+            ? tasks.map(task => `<li>${esc(task.title)} <span class="small text-muted">(${esc(task.effort)} effort point${task.effort === 1 ? "" : "s"})</span></li>`).join("")
+            : `<li class="text-muted">${esc(emptyText)}</li>`;
+    }
+
+    function render() {
+        const energy = planner.energy;
+        const budget = energy.budget;
+        const plannedTasks = applied
+            ? rescue.essentials.concat(rescue.flexible).filter(task =>
+                rescueInput(task.task_id)?.checked
+            )
+            : energy.today;
+        const used = applied
+            ? plannedTasks.reduce((sum, task) => sum + Number(task.effort || 0), 0)
+            : energy.used;
+        const meter = $("spEnergyMeter");
+        meter.style.width = `${Math.min(100, used / 10 * 100)}%`;
+        meter.parentElement.setAttribute("aria-valuenow", String(Math.min(10, used)));
+        $("spBudgetExplanation").textContent = budget.explanation;
+        $("spEnergyUsage").textContent = `${used} of ${budget.points} budget points planned today.`;
+        renderTaskList("spTodayTasks", plannedTasks, "No task fits this budget yet.");
+        renderTaskList(
+            "spLaterTasks",
+            applied
+                ? rescue.essentials.concat(rescue.flexible).filter(task =>
+                    !rescueInput(task.task_id)?.checked
+                )
+                : energy.later,
+            "Nothing else needs to move to later."
+        );
+
+        $("spWeatherDays").innerHTML = planner.weather.map(day => {
+            const info = weather[day.condition];
+            const stressLine = day.forecastAvailable
+                ? `Stress ${esc(day.stress)}/10`
+                : "Stress trend unavailable";
+            return `<div class="col-4 mb-2">
+                <div class="sp-weather ${esc(day.condition)}">
+                    <i class="fas ${info.icon} mr-1" aria-hidden="true"></i>
+                    <strong>${info.label}</strong>
+                    <span class="small">${esc(dayLabel(day.ahead))}</span>
+                    <div class="small mt-1">${stressLine}</div>
+                    <div class="small">${esc(day.dueCount)} deadline${day.dueCount === 1 ? "" : "s"}</div>
+                    ${day.suggestion ? `<div class="small font-weight-bold mt-2">${esc(day.suggestion)}</div>` : ""}
+                </div>
+            </div>`;
+        }).join("");
+        $("spWeatherNote").textContent =
+            "Stormy means high predicted stress or three or more deadlines that day; cloudy means moderate stress or two deadlines.";
+
+        if (applied) {
+            $("spStatus").textContent = "Plan active in this view only. Saved tasks and deadlines are unchanged.";
+            $("spUndo").hidden = false;
+        }
+    }
+
+    function renderRescue() {
+        const tasks = rescue.essentials.map(task => ({ ...task, essential: true }))
+            .concat(rescue.flexible.map(task => ({ ...task, essential: false })));
+        $("spRescueTasks").innerHTML = tasks.length
+            ? tasks.map(task => `<label class="sp-rescue-task">
+                <input type="checkbox" data-rescue-id="${esc(task.task_id)}" ${task.essential ? "checked" : ""}>
+                <strong>${esc(task.title)}</strong>
+                <span class="small text-muted">${task.essential ? "Keep today" : "Suggest for later"} · ${esc(task.effort)} effort point${task.effort === 1 ? "" : "s"}</span>
+                ${task.deadline ? '<span class="badge badge-warning ml-1">Deadline stays locked</span>' : ""}
+            </label>`).join("")
+            : '<p class="text-muted">No open tasks. Take a break or add a task when you are ready.</p>';
+
+        $("spStarter").textContent = rescue.starter;
+        $("spExtensionDrafts").innerHTML = rescue.extensionDrafts.length
+            ? `<h6 class="font-weight-bold mt-3">Optional extension drafts — review and edit before copying</h6>` +
+              rescue.extensionDrafts.map((draft, index) => `<div class="form-group">
+                <label for="spDraft${index}">${esc(draft.title)}</label>
+                <textarea class="form-control sp-draft" id="spDraft${index}" maxlength="1000">${esc(draft.message)}</textarea>
+                <button type="button" class="btn btn-sm btn-outline-secondary mt-2" data-copy-draft="spDraft${index}">Copy draft</button>
+              </div>`).join("")
+            : '<p class="small text-muted mt-3">No deadlines due today or tomorrow, so no extension draft is needed.</p>';
+        $("spRescuePanel").hidden = false;
+    }
+
+    $("spRefresh")?.addEventListener("click", async () => {
+        try {
+            applied = false;
+            await load();
+        } catch (error) {
+            $("spBudgetExplanation").textContent = error.message;
+        }
+    });
+
+    $("spBuildRescue")?.addEventListener("click", async () => {
+        if (!planner) return;
+        rescue = planner.rescue;
+        applied = false;
+        $("spStatus").textContent = "";
+        $("spUndo").hidden = true;
+        renderRescue();
+    });
+
+    $("spApprove")?.addEventListener("click", () => {
+        applied = true;
+        render();
+    });
+
+    $("spUndo")?.addEventListener("click", () => {
+        applied = false;
+        $("spStatus").textContent = "Undone. Your original energy plan is restored.";
+        $("spUndo").hidden = true;
+        render();
+    });
+
+    $("spRescueTasks")?.addEventListener("change", event => {
+        if (event.target.matches("[data-rescue-id]") && applied) render();
+    });
+
+    $("spExtensionDrafts")?.addEventListener("click", async event => {
+        const button = event.target.closest("[data-copy-draft]");
+        if (!button) return;
+        const draft = $(button.dataset.copyDraft);
+        try {
+            await navigator.clipboard.writeText(draft.value);
+            button.textContent = "Copied";
+        } catch (error) {
+            button.textContent = "Select and copy";
+            draft.focus();
+            draft.select();
+        }
+    });
+
+    document.addEventListener("tasks:changed", () => {
+        load().catch(error => {
+            $("spBudgetExplanation").textContent = error.message;
+        });
+    });
+    document.addEventListener("mood:saved", () => {
+        load().catch(error => {
+            $("spBudgetExplanation").textContent = error.message;
+        });
+    });
+
+    load().catch(error => {
+        $("spBudgetExplanation").textContent = `Unable to load planner: ${error.message}`;
+        $("spTodayTasks").innerHTML = '<li class="text-danger">Planner data could not be loaded.</li>';
+    });
+})();
+</script>

@@ -4,6 +4,7 @@
 
     const API = "/userdashboard/api";
     const GREEN = "#2d5a3d";
+    const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
     const $ = (id) => document.getElementById(id);
 
@@ -17,6 +18,8 @@
     };
 
     let studyChart = null;
+    let calendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+    let calendarTasks = [];
 
     const esc = (v) =>
         String(v ?? "").replace(/[&<>"']/g, (c) =>
@@ -56,6 +59,8 @@
         renderSummary(data.summary || {});
         renderMood(data.mood || {});
         renderRecentTasks(data.tasks || []);
+        calendarTasks = data.calendarTasks || [];
+        renderCalendar();
         renderChart(data.chart || {});
     }
 
@@ -110,6 +115,85 @@
                 <td><span class="badge badge-${badge(t.status)}">${esc(t.status)}</span></td>
             </tr>`).join("");
     }
+
+    function renderCalendar() {
+        const grid = $("calendarGrid");
+        const monthLabel = $("calendarMonth");
+        if (!grid || !monthLabel) return;
+
+        const year = calendarMonth.getFullYear();
+        const month = calendarMonth.getMonth();
+        const firstWeekday = new Date(year, month, 1).getDay();
+        const daysInMonth = new Date(year, month + 1, 0).getDate();
+        const cellCount = Math.ceil((firstWeekday + daysInMonth) / 7) * 7;
+        const tasksByDate = new Map();
+        let monthTaskCount = 0;
+
+        calendarTasks.forEach((task) => {
+            if (!task.dueDate || !["Pending", "Overdue", "Completed"].includes(task.status)) return;
+            const dateKey = String(task.dueDate).slice(0, 10);
+            if (!tasksByDate.has(dateKey)) tasksByDate.set(dateKey, []);
+            tasksByDate.get(dateKey).push(task);
+            if (dateKey.slice(0, 7) === `${year}-${String(month + 1).padStart(2, "0")}`) {
+                monthTaskCount += 1;
+            }
+        });
+
+        monthLabel.textContent = calendarMonth.toLocaleDateString(undefined, {
+            month: "long",
+            year: "numeric",
+        });
+
+        const weekdayHeaders = WEEKDAYS.map((day) =>
+            `<div class="calendar-weekday" aria-hidden="true">${day}</div>`
+        ).join("");
+        const dayCells = Array.from({ length: cellCount }, (_, index) => {
+            const date = new Date(year, month, index - firstWeekday + 1);
+            const dateKey = [
+                date.getFullYear(),
+                String(date.getMonth() + 1).padStart(2, "0"),
+                String(date.getDate()).padStart(2, "0"),
+            ].join("-");
+            const dayTasks = tasksByDate.get(dateKey) || [];
+            const isCurrentMonth = date.getMonth() === month;
+            const taskItems = dayTasks.slice(0, 3).map((task) => `
+                <a class="calendar-task ${task.status.toLowerCase()}"
+                   href="/userdashboard/tasks"
+                   title="${esc(task.title)} - ${esc(task.status)}"
+                   aria-label="${esc(task.title)}, ${esc(task.status)}">
+                    ${esc(task.title)}
+                </a>`).join("");
+            const remaining = dayTasks.length > 3
+                ? `<span class="calendar-more">+${dayTasks.length - 3} more</span>`
+                : "";
+            const today = new Date();
+            const isToday = dateKey === [
+                today.getFullYear(),
+                String(today.getMonth() + 1).padStart(2, "0"),
+                String(today.getDate()).padStart(2, "0"),
+            ].join("-");
+
+            return `
+                <div class="calendar-day${isCurrentMonth ? "" : " outside-month"}${isToday ? " today" : ""}"
+                     role="group" aria-label="${date.toLocaleDateString()}${dayTasks.length ? `, ${dayTasks.length} tasks` : ""}">
+                    <span class="calendar-day-number">${date.getDate()}</span>
+                    <div class="calendar-day-tasks">${taskItems}${remaining}</div>
+                </div>`;
+        }).join("");
+
+        grid.innerHTML = weekdayHeaders + dayCells;
+        $("calendarEmptyMessage")?.classList.toggle("d-none", monthTaskCount > 0);
+    }
+
+    $("calendarPrevious")?.addEventListener("click", () => {
+        calendarMonth = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() - 1, 1);
+        renderCalendar();
+    });
+
+    $("calendarNext")?.addEventListener("click", () => {
+        calendarMonth = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 1);
+        renderCalendar();
+    });
 
     function renderChart(chart) {
         const canvas = $("studyChart");

@@ -6,15 +6,25 @@ const { Query, Transaction } = require("../database/db-helper");
 const router = express.Router();
 
 const EMAIL_RE = /^\S+@\S+\.\S+$/;
+const COURSES = new Set(["BSTM", "BSE", "BSIS"]);
+const SECTIONS = new Set(["1", "2", "3"]);
 const h = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
+
+function validateCourseSection(courseValue, sectionValue) {
+  const course = String(courseValue || "").trim();
+  const section = String(sectionValue || "").trim();
+  if (!COURSES.has(course)) return { error: "Choose a valid course." };
+  if (!SECTIONS.has(section)) return { error: "Choose a section from 1 to 3." };
+  return { course, section: Number(section) };
+}
 
 // GET /admindashboard/api/users
 router.get(
   "/",
   h(async (req, res) => {
     const rows = await Query(`
-      SELECT uid, email, name, study_streak, total_points, weekly_points,
+      SELECT uid, email, name, course, section, study_streak, total_points, weekly_points,
              last_streak_date, created_at
       FROM users
       ORDER BY created_at DESC
@@ -40,6 +50,8 @@ router.post(
         .status(400)
         .json({ error: "Password must be at least 8 characters." });
     }
+    const cohort = validateCourseSection(req.body.course, req.body.section);
+    if (cohort.error) return res.status(400).json({ error: cohort.error });
 
     const existing = await Query(
       "SELECT uid FROM users WHERE email = ? LIMIT 1",
@@ -54,11 +66,11 @@ router.post(
     const hashed = await bcrypt.hash(password, 10);
     await Query(
       `INSERT INTO users
-         (uid, email, name, password, study_streak, total_points, weekly_points, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 0, 0, 0, NOW(), NOW())`,
-      [uid, email, name || null, hashed]
+         (uid, email, name, course, section, password, study_streak, total_points, weekly_points, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, NOW(), NOW())`,
+      [uid, email, name || null, cohort.course, cohort.section, hashed]
     );
-    res.status(201).json({ uid, email, name });
+    res.status(201).json({ uid, email, name, course: cohort.course, section: cohort.section });
   })
 );
 
@@ -72,6 +84,13 @@ router.put(
     if (req.body.name !== undefined) {
       sets.push("name = ?");
       vals.push(String(req.body.name).trim() || null);
+    }
+
+    if (req.body.course !== undefined || req.body.section !== undefined) {
+      const cohort = validateCourseSection(req.body.course, req.body.section);
+      if (cohort.error) return res.status(400).json({ error: cohort.error });
+      sets.push("course = ?", "section = ?");
+      vals.push(cohort.course, cohort.section);
     }
 
     if (req.body.email !== undefined) {

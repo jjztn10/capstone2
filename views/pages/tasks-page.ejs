@@ -513,6 +513,10 @@ body#page-top #btnSaveTask{
 
 </div>
 
+<%- include("../components/task-import-card") %>
+
+<%- include("../components/student-planner-card") %>
+
 <!-- ==========================================================
      TASK LIST
 ========================================================== -->
@@ -699,6 +703,21 @@ body#page-top #btnSaveTask{
 
                 </div>
 
+                <div class="form-group">
+                    <label for="taskEffort">Effort (1-5)</label>
+                    <input
+                        type="number"
+                        id="taskEffort"
+                        class="form-control"
+                        min="1"
+                        max="5"
+                        step="1"
+                        value="3"
+                        required
+                    >
+                    <small class="form-text text-muted">Used by your daily energy budget. 1 is light; 5 is demanding.</small>
+                </div>
+
                 <div class="form-group mb-0">
 
                     <label for="taskDeadline">
@@ -760,3 +779,7 @@ body#page-top #btnSaveTask{
 
     })();
 </script>
+
+<%- include("../scripts/student-planner-script") %>
+
+<%- include("../scripts/task-import-script") %>

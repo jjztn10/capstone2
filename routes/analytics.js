@@ -54,7 +54,7 @@ router.get("/api/analytics", async (req, res) => {
         const completed = Number(taskSummary[0]?.completed || 0);
         const productivity = total ? Math.round((completed / total) * 100) : 0;
 
-        /* WEEKLY STUDY (one row per day, last 7 days with sessions) */
+        /* STUDY HOURS: the last 7 calendar days, including today */
 
         const studyRows = await Query(`
             SELECT
@@ -62,9 +62,10 @@ router.get("/api/analytics", async (req, res) => {
                 ROUND(SUM(duration_minutes) / 60, 2) AS hours
             FROM study_sessions
             WHERE uid = ?
+              AND session_date >= CURDATE() - INTERVAL 6 DAY
+              AND session_date < CURDATE() + INTERVAL 1 DAY
             GROUP BY session_date
             ORDER BY session_date DESC
-            LIMIT 7
         `, [uid]);
 
         studyRows.reverse();

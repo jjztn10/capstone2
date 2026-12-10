@@ -8,10 +8,11 @@
     const $ = (id) => document.getElementById(id);
 
     let tasks = [];
-    let meta = { statuses: [], users: [] };
+    let meta = { statuses: [], users: [], courses: [], sections: [] };
     let page = 1;
     let ready = false; // true once meta + tasks loaded successfully
     let saving = false;
+    let extractedDrafts = false;
 
     const esc = (v) =>
       String(v ?? "").replace(
@@ -121,6 +122,23 @@
       return '<span class="badge badge-' + cls + '">' + esc(s) + "</span>";
     };
 
+    function updateStats() {
+      const progressPattern = /progress|ongoing|doing/i;
+      const pendingPattern = /^pending$/i;
+      const count = (predicate) => tasks.filter((task) => predicate(task.status || "")).length;
+      const stats = {
+        totalTasks: tasks.length,
+        pendingTasks: count((status) => pendingPattern.test(String(status).replace(/[_-]/g, " "))),
+        progressTasks: count((status) => progressPattern.test(status)),
+        completedTasks: count(isDone),
+      };
+
+      Object.entries(stats).forEach(([id, value]) => {
+        const element = $(id);
+        if (element) element.textContent = value;
+      });
+    }
+
     /* ---------- dropdowns from /meta ---------- */
     function fillSelects() {
       const filter = $("statusFilter");
@@ -153,6 +171,24 @@
           )
           .join("");
       userSel.value = keepUser;
+
+      const courseSel = $("taskCourse");
+      if (courseSel) {
+        courseSel.innerHTML =
+          '<option value="">Select course...</option>' +
+          meta.courses
+            .map((course) => '<option value="' + esc(course.value) + '">' + esc(course.label) + "</option>")
+            .join("");
+      }
+
+      const sectionSel = $("taskSection");
+      if (sectionSel) {
+        sectionSel.innerHTML =
+          '<option value="">Select section...</option>' +
+          meta.sections
+            .map((section) => '<option value="' + esc(section) + '">Section ' + esc(section) + "</option>")
+            .join("");
+      }
     }
 
     /* ---------- table + filters + pagination ---------- */
@@ -273,6 +309,7 @@
       meta = m;
       tasks = rows;
       ready = true;
+      updateStats();
       fillSelects();
       render();
     }
@@ -280,7 +317,45 @@
     const changed = () =>
       document.dispatchEvent(new CustomEvent("tasks:changed"));
 
-    /* ---------- edit modal (there is no "Add Task" on the admin side) ---------- */
+    function setCreateMode(isCreate) {
+      $("taskUserAssignmentField").classList.toggle("d-none", isCreate);
+      $("taskCourseAssignmentField").classList.toggle("d-none", !isCreate);
+      $("taskSectionAssignmentField").classList.toggle("d-none", !isCreate);
+      $("taskCohortHelp").classList.toggle("d-none", !isCreate);
+      $("adminTaskAiCapture").classList.toggle("d-none", !isCreate);
+      $("taskStatusField").classList.toggle("d-none", isCreate);
+      $("taskUser").required = !isCreate;
+      $("taskCourse").required = isCreate;
+      $("taskSection").required = isCreate;
+      $("taskFormSubmitLabel").textContent = isCreate ? "Assign to cohort" : "Save Changes";
+      extractedDrafts = false;
+      $("adminTaskImportReview").hidden = true;
+      $("adminTaskImportRows").replaceChildren();
+      $("adminTaskImportStatus").textContent = "";
+      $("adminTaskImportFile").value = "";
+    }
+
+    async function openCreateModal() {
+      if (!ready) {
+        try {
+          await load();
+        } catch (err) {
+          return notify("error", "Could not load task data", esc(err.message));
+        }
+      }
+
+      $("taskForm").reset();
+      $("taskModalTitle").textContent = "Add Task";
+      $("taskId").value = "";
+      $("taskWeight").value = "1";
+      $("taskHours").value = "1";
+      const pending = meta.statuses.find((status) => status.toLowerCase() === "pending");
+      if (pending) $("taskStatus").value = pending;
+      setCreateMode(true);
+      modalAction("taskModal", "show");
+    }
+
+    /* ---------- edit modal ---------- */
     async function openEditModal(task) {
       if (!task) return;
 
@@ -293,6 +368,7 @@
         }
       }
 
+      setCreateMode(false);
       $("taskModalTitle").textContent = "Edit Task";
       $("taskId").value = task.id;
       $("taskTitle").value = task.title || "";
@@ -331,20 +407,105 @@
       }
     });
 
-    /* ---------- save (edit only) ---------- */
+    function setImportStatus(message, isError = false) {
+      $("adminTaskImportStatus").textContent = message;
+      $("adminTaskImportStatus").className = "small mt-3 mb-0 " + (isError ? "text-danger" : "text-muted");
+    }
+
+    function renderExtractedDrafts(drafts) {
+      const rows = $("adminTaskImportRows");
+      extractedDrafts = drafts.length > 0;
+      if (!drafts.length) {
+        rows.innerHTML = '<tr><td colspan="8" class="text-muted text-center">No actionable tasks were found. Try pasting the relevant assignment details.</td></tr>';
+        $("adminTaskImportReview").hidden = false;
+        return;
+      }
+
+      rows.innerHTML = drafts.map((task, index) => {
+        const selectedCourse = task.course || $("taskCourse").value;
+        const selectedSection = String(task.section || $("taskSection").value || "");
+        const courseOptions = '<option value="">Select course...</option>' + meta.courses
+          .map((course) => `<option value="${esc(course.value)}" ${course.value === selectedCourse ? "selected" : ""}>${esc(course.value)}</option>`)
+          .join("");
+        const sectionOptions = '<option value="">Select...</option>' + meta.sections
+          .map((section) => `<option value="${esc(section)}" ${String(section) === selectedSection ? "selected" : ""}>${esc(section)}</option>`)
+          .join("");
+
+        return `
+          <tr data-admin-import-row="${index}">
+            <td class="text-center align-middle">
+              <input type="checkbox" data-admin-import-select checked aria-label="Assign ${esc(task.title)}">
+            </td>
+            <td>
+              <input class="form-control form-control-sm" data-admin-import-field="title" maxlength="255" value="${esc(task.title)}" aria-label="Task title">
+              ${task.reviewNote ? `<small class="d-block text-warning mt-1">${esc(task.reviewNote)}</small>` : ""}
+            </td>
+            <td><input class="form-control form-control-sm" data-admin-import-field="subject" maxlength="120" value="${esc(task.subject)}" aria-label="Subject"></td>
+            <td><select class="form-control form-control-sm" data-admin-import-field="course" aria-label="Target course">${courseOptions}</select></td>
+            <td><select class="form-control form-control-sm" data-admin-import-field="section" aria-label="Target section">${sectionOptions}</select></td>
+            <td><input class="form-control form-control-sm" data-admin-import-field="deadline" type="date" value="${esc(task.deadline)}" aria-label="Deadline"></td>
+            <td><input class="form-control form-control-sm" data-admin-import-field="effort" type="number" min="1" max="5" step="1" value="${esc(task.effort)}" aria-label="Estimated effort"></td>
+            <td>
+              <select class="form-control form-control-sm" data-admin-import-field="priority" aria-label="Priority">
+                ${["Low", "Medium", "High"].map((priority) => `<option value="${priority}" ${task.priority === priority ? "selected" : ""}>${priority}</option>`).join("")}
+              </select>
+            </td>
+          </tr>`;
+      }).join("");
+      $("adminTaskImportReview").hidden = false;
+    }
+
+    async function extractAdminTasks() {
+      const text = $("adminTaskImportText").value.trim();
+      const file = $("adminTaskImportFile").files[0];
+      if (!text && !file) return setImportStatus("Paste text or choose a PDF/image first.", true);
+      if (!$("adminTaskImportConsent").checked) {
+        return setImportStatus("Confirm consent before sending material to Google Gemini.", true);
+      }
+      if (text.length > 20000) return setImportStatus("Pasted text must be 20,000 characters or fewer.", true);
+      if (file && file.size > 8 * 1024 * 1024) return setImportStatus("The file must be 8 MB or smaller.", true);
+
+      const button = $("adminTaskExtractButton");
+      button.disabled = true;
+      $("adminTaskImportReview").hidden = true;
+      $("adminTaskImportRows").replaceChildren();
+      extractedDrafts = false;
+      setImportStatus("Sending the selected material to Gemini for task extraction...");
+
+      try {
+        const form = new FormData();
+        form.append("text", text);
+        form.append("consent", "yes");
+        if (file) form.append("material", file);
+        const response = await fetch(API + "/extract", {
+          method: "POST",
+          credentials: "same-origin",
+          body: form,
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || "Task extraction failed.");
+        renderExtractedDrafts(data.tasks || []);
+        setImportStatus(data.tasks?.length
+          ? `${data.tasks.length} draft task${data.tasks.length === 1 ? "" : "s"} found. Review and select tasks before assigning.`
+          : "No tasks were extracted.");
+      } catch (error) {
+        setImportStatus(error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    /* ---------- add and edit ---------- */
     document.addEventListener("submit", async (e) => {
       if (e.target.id !== "taskForm") return;
       e.preventDefault();
       if (saving) return;
 
       const id = $("taskId").value;
-      if (!id) return; // creating tasks is not allowed from the admin side
-
-      const payload = {
+      const baseTask = {
         title: $("taskTitle").value.trim(),
         description: $("taskDescription").value,
         subject: $("taskSubject").value,
-        uid: $("taskUser").value,
         priority: $("taskPriority").value,
         status: $("taskStatus").value,
         deadline: $("taskDeadline").value,
@@ -352,19 +513,55 @@
         weight: $("taskWeight").value,
       };
 
-      // visible validation (the form has novalidate)
-      if (!payload.title) return notify("warning", "Task title is required");
-      if (!payload.uid)
-        return notify("warning", "Please choose who the task is assigned to");
-      if (!payload.status) return notify("warning", "Please choose a status");
+      let payload;
+      if (id) {
+        payload = { ...baseTask, uid: $("taskUser").value };
+        if (!payload.title) return notify("warning", "Task title is required");
+        if (!payload.uid) return notify("warning", "Please choose who the task is assigned to");
+        if (!payload.status) return notify("warning", "Please choose a status");
+      } else {
+        const course = $("taskCourse").value;
+        const section = $("taskSection").value;
+
+        let taskList;
+        if (extractedDrafts) {
+          taskList = Array.from(document.querySelectorAll("#adminTaskImportRows [data-admin-import-row]"))
+            .filter((row) => row.querySelector("[data-admin-import-select]")?.checked)
+            .map((row) => {
+              const value = (field) => row.querySelector(`[data-admin-import-field="${field}"]`)?.value.trim() || "";
+              return {
+                title: value("title"),
+                subject: value("subject"),
+                course: value("course"),
+                section: value("section"),
+                deadline: value("deadline"),
+                effort: value("effort"),
+                priority: value("priority"),
+                weight: 1,
+              };
+            });
+          if (!taskList.length) return notify("warning", "Select at least one extracted task to assign.");
+          if (taskList.some((task) => !task.title || !Number.isInteger(Number(task.effort)) || Number(task.effort) < 1 || Number(task.effort) > 5)) {
+            return notify("warning", "Each selected AI task needs a title and effort from 1 to 5.");
+          }
+          if (taskList.some((task) => !task.course || !task.section)) {
+            return notify("warning", "Choose a course and section for each selected AI task.");
+          }
+        } else {
+          if (!course || !section) return notify("warning", "Choose a course and section.");
+          if (!baseTask.title) return notify("warning", "Task title is required");
+          taskList = [baseTask];
+        }
+        payload = { course, section, tasks: taskList };
+      }
 
       const btn = e.target.querySelector('button[type="submit"]');
       saving = true;
       if (btn) btn.disabled = true;
 
       try {
-        await request("/" + encodeURIComponent(id), {
-          method: "PUT",
+        const result = await request(id ? "/" + encodeURIComponent(id) : "/group", {
+          method: id ? "PUT" : "POST",
           body: JSON.stringify(payload),
         });
         modalAction("taskModal", "hide");
@@ -374,9 +571,11 @@
           console.error(err);
         }
         changed();
-        notify("success", "Task updated!");
+        notify("success", id
+          ? "Task updated!"
+          : `Assigned ${result.selected_task_count} task${result.selected_task_count === 1 ? "" : "s"} to ${result.assigned_user_count} student${result.assigned_user_count === 1 ? "" : "s"}.`);
       } catch (err) {
-        notify("error", "Could not save task", esc(err.message));
+        notify("error", id ? "Could not save task" : "Could not assign tasks", esc(err.message));
       } finally {
         saving = false;
         if (btn) btn.disabled = false;
@@ -385,6 +584,9 @@
 
     /* ---------- clicks ---------- */
     document.addEventListener("click", async (e) => {
+      if (e.target.closest("#btnAddTask")) return openCreateModal();
+      if (e.target.closest("#adminTaskExtractButton")) return extractAdminTasks();
+
       if (e.target.closest("#btnSearchTask")) {
         page = 1;
         return render();

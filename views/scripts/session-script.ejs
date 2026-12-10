@@ -95,7 +95,19 @@
     // decimal columns arrive as text ("12.50"): round for display
     function mins(v) {
         const n = Number(v) || 0;
-        return n > 0 && n < 1 ? "<1 min" : Math.round(n) + " mins";
+        if (n > 0 && n < 1) return "<1 min";
+        const rounded = Math.round(n);
+        return rounded + " min" + (rounded === 1 ? "" : "s");
+    }
+
+    function formatStudyDuration(v) {
+        const minutes = Math.max(0, Math.round(Number(v) || 0));
+        if (minutes < 60) return mins(minutes);
+
+        const hours = Math.floor(minutes / 60);
+        const remainder = minutes % 60;
+        const hourLabel = hours + " hr" + (hours === 1 ? "" : "s");
+        return remainder ? hourLabel + " " + mins(remainder) : hourLabel;
     }
 
     function notify(icon, title, text = "") {
@@ -289,7 +301,7 @@
         const set = (id, v) => { if ($(id)) $(id).textContent = v; };
 
         set("todayStudy", mins(s.todayMinutes));
-        set("weekStudy", (Number(s.weekHours) || 0) + " hrs");
+        set("weekStudy", formatStudyDuration(s.weekMinutes));
         set("totalSessions", s.totalSessions || 0);
         set("averageDuration", mins(s.averageMinutes));
     }

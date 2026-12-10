@@ -128,11 +128,23 @@ window.UserProfile = (() => {
 
         if (!user) return;
 
+        const courses = {
+            BSTM: "BSTM (Bachelor of Science in Tourism Management)",
+            BSE: "BSE (Bachelor of Secondary Education)",
+            BSIS: "BSIS (Bachelor of Science in Information Systems)"
+        };
+
         $("profileName").value =
             user.name || "";
 
         $("profileEmail").value =
             user.email || "";
+
+        $("profileCourse").value =
+            courses[user.course] || "Not assigned";
+
+        $("profileSection").value =
+            user.section ? `Section ${user.section}` : "Not assigned";
 
         $("profileStreak").value =
             user.study_streak || 0;

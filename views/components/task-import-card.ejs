@@ -1,0 +1,77 @@
+<div class="card shadow mb-4" id="taskImportCard">
+    <div class="card-header d-flex align-items-center">
+        <strong><i class="fas fa-file-import mr-2 text-success"></i>AI Task Capture</strong>
+    </div>
+    <div class="card-body">
+        <p class="text-muted">
+            Paste an assignment announcement or upload a syllabus/PDF or clear image. Gemini will suggest tasks for you to review.
+        </p>
+
+        <form id="taskImportForm">
+            <div class="form-group">
+                <label for="taskImportText">Announcement or assignment text</label>
+                <textarea
+                    id="taskImportText"
+                    name="text"
+                    class="form-control"
+                    rows="4"
+                    maxlength="20000"
+                    placeholder="Paste the teacher's message or assignment details here..."
+                ></textarea>
+                <small class="form-text text-muted">Up to 20,000 characters. Text or a file is required.</small>
+            </div>
+
+            <div class="form-group">
+                <label for="taskImportFile">Or choose one file</label>
+                <input
+                    type="file"
+                    id="taskImportFile"
+                    name="material"
+                    class="form-control-file"
+                    accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+                >
+                <small class="form-text text-muted">PDF, JPEG, PNG, or WebP; maximum 8 MB.</small>
+            </div>
+
+            <div class="form-group form-check">
+                <input type="checkbox" class="form-check-input" id="taskImportConsent" required>
+                <label class="form-check-label" for="taskImportConsent">
+                    I consent to send this text/file to Google Gemini for extraction, and have removed confidential or sensitive details.
+                </label>
+            </div>
+
+            <button type="submit" class="btn btn-success" id="taskExtractButton">
+                <i class="fas fa-magic mr-1"></i> Extract task drafts
+            </button>
+        </form>
+
+        <p class="small mt-3 mb-0" id="taskImportStatus" role="status" aria-live="polite"></p>
+
+        <section class="mt-4" id="taskImportReview" aria-labelledby="taskImportReviewTitle" hidden>
+            <h5 class="font-weight-bold" id="taskImportReviewTitle">Review before adding</h5>
+            <p class="small text-muted">Edit any field, deselect anything you don't want, and confirm the details before saving.</p>
+            <div class="table-responsive">
+                <table class="table table-sm table-bordered">
+                    <thead class="thead-light">
+                        <tr>
+                            <th scope="col">Add</th>
+                            <th scope="col">Task</th>
+                            <th scope="col">Subject</th>
+                            <th scope="col">Deadline</th>
+                            <th scope="col">Effort</th>
+                            <th scope="col">Priority</th>
+                        </tr>
+                    </thead>
+                    <tbody id="taskImportRows"></tbody>
+                </table>
+            </div>
+            <button type="button" class="btn btn-success" id="taskImportSave" hidden>
+                <i class="fas fa-check mr-1"></i> Add selected tasks
+            </button>
+        </section>
+
+        <p class="small text-muted mt-3 mb-0">
+            The source file/text is sent to Google Gemini and is not stored by SmartWork's extraction endpoint. Only tasks you add are saved.
+        </p>
+    </div>
+</div>

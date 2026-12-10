@@ -1,5 +1,6 @@
 const express = require("express");
 const crypto = require("crypto");
+const multer = require("multer");
 const { Query } = require("../database/db-helper");
 const {
   awardTaskCompletion,
@@ -9,6 +10,7 @@ const {
 } = require("../services/activity-rewards");
 const { refreshDailyMetrics } = require("../services/predictive-metrics");
 const { sendTaskAssignedEmail } = require("../services/deadline-mailer");
+const { extractTaskDrafts } = require("../services/task-extractor");
 
 const router = express.Router();
 router.use(express.json()); // harmless if already applied upstream
@@ -23,6 +25,21 @@ const h = (fn) => (req, res, next) =>
 const HIGH_MIN = 7;
 const MEDIUM_MIN = 4;
 const SCORE_FOR = { High: 8, Medium: 5, Low: 2 };
+const COURSES = [
+  { value: "BSTM", label: "BSTM (Bachelor of Science in Tourism Management)" },
+  { value: "BSE", label: "BSE (Bachelor of Secondary Education)" },
+  { value: "BSIS", label: "BSIS (Bachelor of Science in Information Systems)" },
+];
+const COURSE_CODES = new Set(COURSES.map((course) => course.value));
+const SECTIONS = [1, 2, 3];
+const MAX_SOURCE_TEXT = 20000;
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+const ACCEPTED_MIME_TYPES = new Set([
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
 
 const labelFor = (score) => {
   const s = Number(score) || 0;
@@ -93,9 +110,23 @@ async function assertInsertable() {
 function parseDeadline(v) {
   const s = String(v ?? "").trim();
   if (!s) return null;
-  const m = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?/);
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/);
   if (!m) throw httpError("Invalid deadline.");
-  return `${m[1]} ${m[2]}:${m[3] || "00"}`;
+  const [, year, month, day, hour = "00", minute = "00", second = "00"] = m;
+  const validDate = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+  if (
+    Number(month) < 1 ||
+    Number(month) > 12 ||
+    validDate.getUTCFullYear() !== Number(year) ||
+    validDate.getUTCMonth() !== Number(month) - 1 ||
+    validDate.getUTCDate() !== Number(day) ||
+    Number(hour) > 23 ||
+    Number(minute) > 59 ||
+    Number(second) > 59
+  ) {
+    throw httpError("Invalid deadline.");
+  }
+  return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
 }
 
 function parseNumber(v, label, fallback) {
@@ -115,6 +146,40 @@ async function assertUserExists(uid) {
   if (!rows.length) throw httpError("The selected user does not exist.");
 }
 
+const uploadTaskMaterial = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_UPLOAD_BYTES, files: 1, fields: 2, fieldSize: MAX_SOURCE_TEXT },
+  fileFilter(req, file, callback) {
+    if (!ACCEPTED_MIME_TYPES.has(file.mimetype)) {
+      const error = new Error("Upload a PDF, JPEG, PNG, or WebP file.");
+      error.status = 415;
+      return callback(error);
+    }
+    callback(null, true);
+  },
+}).single("material");
+
+function handleTaskUpload(req, res, next) {
+  uploadTaskMaterial(req, res, (error) => {
+    if (!error) return next();
+    const status = error.code === "LIMIT_FILE_SIZE" ? 413 : error.status || 400;
+    res.status(status).json({
+      error: error.code === "LIMIT_FILE_SIZE"
+        ? "The file must be 8 MB or smaller."
+        : error.message,
+    });
+  });
+}
+
+const extractionRequests = new Map();
+function extractionRateLimited(adminId) {
+  const now = Date.now();
+  const recent = (extractionRequests.get(adminId) || []).filter((time) => now - time < 60000);
+  recent.push(now);
+  extractionRequests.set(adminId, recent);
+  return recent.length > 5;
+}
+
 /* ------------------------------------------
    GET /meta
 ------------------------------------------ */
@@ -124,10 +189,10 @@ router.get(
     const [statuses, users] = await Promise.all([
       getStatuses(),
       Query(
-        "SELECT uid, name, email FROM users ORDER BY name IS NULL, name, email LIMIT 1000"
+        "SELECT uid, name, email, course, section FROM users ORDER BY name IS NULL, name, email LIMIT 1000"
       ),
     ]);
-    res.json({ statuses, users });
+    res.json({ statuses, users, courses: COURSES, sections: SECTIONS });
   })
 );
 
@@ -151,6 +216,42 @@ router.get(
       ORDER BY t.created_at DESC
       LIMIT 500`);
     res.json(rows);
+  })
+);
+
+/* ------------------------------------------
+   POST /extract
+------------------------------------------ */
+router.post(
+  "/extract",
+  handleTaskUpload,
+  h(async (req, res) => {
+    if (req.body?.consent !== "yes") {
+      throw httpError("Confirm that you want to send this material to Google Gemini.");
+    }
+    const text = String(req.body?.text || "").trim();
+    if (text.length > MAX_SOURCE_TEXT) {
+      return res.status(413).json({ error: "Pasted text must be 20,000 characters or fewer." });
+    }
+    if (!text && !req.file) {
+      throw httpError("Paste announcement text or choose a PDF/image.");
+    }
+    const adminId = String(req.session?.userId || req.session?.user?.id || "admin");
+    if (extractionRateLimited(adminId)) {
+      return res.status(429).json({ error: "Too many extraction requests. Please wait a minute." });
+    }
+
+    try {
+      const tasks = await extractTaskDrafts({ text, file: req.file || null });
+      res.set("Cache-Control", "no-store");
+      res.json({ tasks });
+    } catch (error) {
+      const status = error.status || 500;
+      if (status >= 500) console.error("Admin task extraction failed:", error.message);
+      res.status(status).json({
+        error: status === 500 ? "Task extraction failed. Please try again." : error.message,
+      });
+    }
   })
 );
 
@@ -226,6 +327,140 @@ router.post(
       points_awarded: inserted.completion?.pointsAwarded || 0,
       burnout_risk: inserted.metrics.burnoutRisk,
       email_sent: emailStatus.sent,
+    });
+  })
+);
+
+/* ------------------------------------------
+   POST /group
+   Creates each task for every user in one course/section.
+------------------------------------------ */
+router.post(
+  "/group",
+  h(async (req, res) => {
+    const body = req.body || {};
+    const defaultCourse = String(body.course || "").trim();
+    const defaultSection = body.section === undefined || body.section === ""
+      ? null
+      : Number(body.section);
+
+    if (!Array.isArray(body.tasks) || body.tasks.length < 1 || body.tasks.length > 30) {
+      throw httpError("Select between 1 and 30 tasks to assign.");
+    }
+
+    const statuses = await getStatuses();
+    const status = statuses.find((value) => value.toLowerCase() === "pending") ||
+      statuses.find((value) => !isCompletedStatus(value));
+    if (!status) throw httpError("No open task status is available.", 500);
+
+    const tasks = body.tasks.map((task) => {
+      if (!task || typeof task !== "object" || Array.isArray(task)) {
+        throw httpError("Each task must be an object with task details.");
+      }
+      const title = String(task?.title || "").trim();
+      const subject = String(task?.subject || "").trim() || null;
+      const description = String(task?.description || "").trim() || null;
+      const course = String(task.course || defaultCourse).trim();
+      const sectionValue = task.section === undefined || task.section === ""
+        ? defaultSection
+        : Number(task.section);
+      if (!title) throw httpError("Each task needs a title.");
+      if (title.length > 255) throw httpError("Task titles must be 255 characters or fewer.");
+      if (subject && subject.length > 120) throw httpError("Subjects must be 120 characters or fewer.");
+      if (!COURSE_CODES.has(course)) throw httpError("Choose a valid course for every task.");
+      if (!SECTIONS.includes(sectionValue)) throw httpError("Choose a section from 1 to 3 for every task.");
+      const priority = SCORE_FOR[task.priority] !== undefined ? task.priority : "Medium";
+      const hasAiEffort = task.effort !== undefined;
+      const estimatedHours = parseNumber(
+        hasAiEffort ? task.effort : task.estimated_hours,
+        "Estimated hours",
+        1
+      );
+      if (hasAiEffort && (!Number.isInteger(estimatedHours) || estimatedHours < 1 || estimatedHours > 5)) {
+        throw httpError("AI task effort must be a whole number from 1 to 5.");
+      }
+      return {
+        title,
+        subject,
+        description,
+        course,
+        section: sectionValue,
+        deadline: parseDeadline(task.deadline),
+        estimatedHours,
+        weight: parseNumber(task.weight, "Weight", 1),
+        priority,
+      };
+    });
+
+    const recipientsByCohort = new Map();
+    for (const task of tasks) {
+      const key = `${task.course}:${task.section}`;
+      if (recipientsByCohort.has(key)) continue;
+      const recipients = await Query(
+        "SELECT uid FROM users WHERE course = ? AND section = ? ORDER BY uid",
+        [task.course, task.section]
+      );
+      if (!recipients.length) {
+        throw httpError(`No students are assigned to ${task.course}, Section ${task.section}. Update their course and section in User Management first.`, 404);
+      }
+      recipientsByCohort.set(key, recipients);
+    }
+
+    await assertInsertable();
+    const inserted = await withTransaction(async (connection) => {
+      let created = 0;
+      const assignedUsers = new Map();
+      for (const task of tasks) {
+        const key = `${task.course}:${task.section}`;
+        for (const recipient of recipientsByCohort.get(key)) {
+          await connection.execute(
+            `INSERT INTO tasks
+               (id, uid, title, description, subject, deadline,
+                estimated_hours, weight, priority_score, status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+            [
+              crypto.randomUUID(),
+              recipient.uid,
+              task.title,
+              task.description,
+              task.subject,
+              task.deadline,
+              task.estimatedHours,
+              task.weight,
+              SCORE_FOR[task.priority],
+              status,
+            ]
+          );
+          assignedUsers.set(String(recipient.uid), recipient);
+          created += 1;
+        }
+      }
+      for (const recipient of assignedUsers.values()) {
+        await refreshDailyMetrics(String(recipient.uid), connection);
+      }
+      return { created, assignedUsers };
+    });
+
+    for (const task of tasks) {
+      const key = `${task.course}:${task.section}`;
+      for (const recipient of recipientsByCohort.get(key)) {
+        try {
+          await sendTaskAssignedEmail(recipient.uid, {
+            title: task.title,
+            subject: task.subject,
+            deadline: task.deadline,
+          });
+        } catch (emailError) {
+          console.error("Could not send admin task assignment email:", emailError.message);
+        }
+      }
+    }
+
+    res.status(201).json({
+      success: true,
+      task_count: inserted.created,
+      selected_task_count: tasks.length,
+      assigned_user_count: inserted.assignedUsers.size,
     });
   })
 );

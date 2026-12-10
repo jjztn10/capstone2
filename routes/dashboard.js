@@ -97,6 +97,27 @@ router.get("/api/dashboard", async (req, res) => {
             [uid]
         );
 
+        /* DATED TASKS FOR THE CALENDAR */
+        const calendarTasks = await Query(
+            `SELECT
+                title,
+                DATE_FORMAT(deadline, '%Y-%m-%d') AS dueDate,
+                CASE
+                    WHEN status = 'completed' THEN 'Completed'
+                    WHEN deadline IS NOT NULL AND (
+                            DATE(deadline) < CURDATE()
+                            OR (TIME(deadline) <> '00:00:00' AND deadline < NOW())
+                         ) THEN 'Overdue'
+                    WHEN status = 'in_progress' THEN 'In Progress'
+                    ELSE 'Pending'
+                END AS status
+             FROM tasks
+             WHERE uid = ?
+               AND deadline IS NOT NULL
+             ORDER BY deadline ASC`,
+            [uid]
+        );
+
         /* WEEKLY STUDY CHART */
         const chartRows = await Query(
             `SELECT
@@ -129,6 +150,7 @@ router.get("/api/dashboard", async (req, res) => {
             mood: latestMood,
 
             tasks,
+            calendarTasks,
 
             chart: {
                 labels: chartRows.map((row) =>

@@ -1,0 +1,175 @@
+<script>
+(() => {
+    "use strict";
+
+    const $ = id => document.getElementById(id);
+    const API = "/userdashboard/api/tasks";
+    const MAX_FILE_BYTES = 8 * 1024 * 1024;
+    const esc = value => String(value ?? "").replace(/[&<>"']/g, char =>
+        ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+
+    let saving = false;
+
+    function setStatus(message, isError = false) {
+        $("taskImportStatus").textContent = message;
+        $("taskImportStatus").className = `small mt-3 mb-0 ${isError ? "text-danger" : "text-muted"}`;
+    }
+
+    async function readResponse(response) {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+        return data;
+    }
+
+    function renderDrafts(tasks) {
+        const rows = $("taskImportRows");
+        const review = $("taskImportReview");
+        const saveButton = $("taskImportSave");
+
+        if (!tasks.length) {
+            rows.innerHTML = '<tr><td colspan="6" class="text-muted text-center">No actionable tasks were found. Try pasting the relevant assignment details.</td></tr>';
+            review.hidden = false;
+            saveButton.hidden = true;
+            return;
+        }
+
+        rows.innerHTML = tasks.map((task, index) => `
+            <tr data-import-row="${index}">
+                <td class="text-center align-middle">
+                    <input type="checkbox" data-import-select checked aria-label="Add ${esc(task.title)}">
+                </td>
+                <td>
+                    <input class="form-control form-control-sm" data-import-field="title" maxlength="255" value="${esc(task.title)}" aria-label="Task title">
+                    ${task.reviewNote ? `<small class="d-block text-warning mt-1">${esc(task.reviewNote)}</small>` : ""}
+                </td>
+                <td><input class="form-control form-control-sm" data-import-field="subject" maxlength="120" value="${esc(task.subject)}" aria-label="Subject"></td>
+                <td><input class="form-control form-control-sm" data-import-field="deadline" type="date" value="${esc(task.deadline)}" aria-label="Deadline"></td>
+                <td><input class="form-control form-control-sm" data-import-field="effort" type="number" min="1" max="5" step="1" value="${esc(task.effort)}" aria-label="Effort from 1 to 5"></td>
+                <td>
+                    <select class="form-control form-control-sm" data-import-field="priority" aria-label="Priority">
+                        ${["Low", "Medium", "High"].map(priority => `<option value="${priority}" ${task.priority === priority ? "selected" : ""}>${priority}</option>`).join("")}
+                    </select>
+                </td>
+            </tr>
+        `).join("");
+        review.hidden = false;
+        saveButton.hidden = false;
+    }
+
+    $("taskImportForm")?.addEventListener("submit", async event => {
+        event.preventDefault();
+        const text = $("taskImportText").value.trim();
+        const file = $("taskImportFile").files[0];
+
+        if (!text && !file) {
+            setStatus("Paste text or choose a PDF/image first.", true);
+            return;
+        }
+        if (!$("taskImportConsent").checked) {
+            setStatus("Confirm consent before sending material to Google Gemini.", true);
+            return;
+        }
+        if (file && file.size > MAX_FILE_BYTES) {
+            setStatus("The file must be 8 MB or smaller.", true);
+            return;
+        }
+
+        const button = $("taskExtractButton");
+        button.disabled = true;
+        $("taskImportReview").hidden = true;
+        $("taskImportRows").replaceChildren();
+        $("taskImportSave").hidden = true;
+        setStatus("Sending the selected material to Gemini for task extraction…");
+
+        try {
+            const form = new FormData();
+            form.append("text", text);
+            form.append("consent", "yes");
+            if (file) form.append("material", file);
+
+            const response = await fetch(`${API}/extract`, {
+                method: "POST",
+                credentials: "same-origin",
+                body: form
+            });
+            const data = await readResponse(response);
+            renderDrafts(data.tasks || []);
+            setStatus(data.tasks?.length
+                ? `${data.tasks.length} draft task${data.tasks.length === 1 ? "" : "s"} found. Review and edit before adding.`
+                : "No tasks were extracted.");
+        } catch (error) {
+            setStatus(error.message, true);
+        } finally {
+            button.disabled = false;
+        }
+    });
+
+    $("taskImportSave")?.addEventListener("click", async () => {
+        if (saving) return;
+
+        const selected = Array.from(document.querySelectorAll("#taskImportRows [data-import-row]"))
+            .filter(row =>
+                row.dataset.importSaved !== "true" &&
+                row.querySelector("[data-import-select]")?.checked
+            );
+        if (!selected.length) {
+            setStatus("Select at least one task to add.", true);
+            return;
+        }
+
+        saving = true;
+        const button = $("taskImportSave");
+        button.disabled = true;
+        let saved = 0;
+        let failure = "";
+
+        for (const row of selected) {
+            const value = field => row.querySelector(`[data-import-field="${field}"]`)?.value.trim() || "";
+            const title = value("title");
+            const effort = Number(value("effort"));
+            if (!title || !Number.isInteger(effort) || effort < 1 || effort > 5) {
+                failure = "Each selected task needs a title and effort from 1 to 5.";
+                break;
+            }
+
+            try {
+                const response = await fetch(API, {
+                    method: "POST",
+                    credentials: "same-origin",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        title,
+                        subject: value("subject"),
+                        deadline: value("deadline"),
+                        effort,
+                        priority: value("priority"),
+                        status: "Pending"
+                    })
+                });
+                await readResponse(response);
+                row.dataset.importSaved = "true";
+                row.classList.add("text-muted");
+                row.querySelectorAll("input, select").forEach(input => { input.disabled = true; });
+                saved++;
+            } catch (error) {
+                failure = error.message;
+                break;
+            }
+        }
+
+        if (saved) {
+            await window.UserTasks?.load();
+            document.dispatchEvent(new CustomEvent("tasks:changed"));
+        }
+        if (failure) {
+            setStatus(`${saved} task${saved === 1 ? "" : "s"} added. ${failure}`, true);
+        } else {
+            setStatus(`${saved} task${saved === 1 ? "" : "s"} added to My Tasks.`);
+            $("taskImportForm").reset();
+        }
+
+        saving = false;
+        button.disabled = false;
+    });
+})();
+</script>

@@ -391,6 +391,7 @@ window.UserTasks = (() => {
         $("taskDescription").value = "";
         $("taskPriority").value = "Medium";
         $("taskStatus").value = "Pending";
+        $("taskEffort").value = "3";
         $("taskDeadline").value = "";
     }
 
@@ -451,6 +452,9 @@ window.UserTasks = (() => {
 
             priority:
                 $("taskPriority").value,
+
+            effort:
+                Number($("taskEffort").value),
 
             status:
                 $("taskStatus").value,
@@ -577,6 +581,9 @@ window.UserTasks = (() => {
 
         $("taskPriority").value =
             task.priority;
+
+        $("taskEffort").value =
+            Math.min(5, Math.max(1, Math.round(Number(task.effort) || 3)));
 
         $("taskStatus").value =
             task.status === "Overdue"

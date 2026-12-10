@@ -3,6 +3,8 @@ const { Query } = require("../database/db-helper");
 const { getUid } = require("../middleware/current-user");
 const { rankTasks, zScore, mean, daysLeft, urgency, effortOf } = require("../services/smart-engine");
 const { modelsToTry } = require("../services/gemini-models");
+const { planEnergy, stressWeather, rescuePlan } = require("../services/student-planner");
+const PredictEngine = require("../services/predict-engine");
 
 const userRouter = express.Router();
 const adminRouter = express.Router();
@@ -45,10 +47,14 @@ async function todayStress(uid) {
 
 async function focusFor(uid) {
     const [tasks, stress] = await Promise.all([
-        Query(`SELECT * FROM tasks WHERE uid = ? AND status <> 'Completed'`, [uid]),
+        Query(`
+            SELECT *, COALESCE(NULLIF(estimated_hours, 0), NULLIF(weight, 0), 3) AS effort
+            FROM tasks
+            WHERE uid = ? AND COALESCE(LOWER(status), '') NOT IN ('completed', 'done', 'cancelled')
+        `, [uid]),
         todayStress(uid)
     ]);
-    return rankTasks(tasks, stress);
+    return { ...rankTasks(tasks, stress), energy: planEnergy(tasks, stress) };
 }
 
 /* ==========================================================
@@ -59,6 +65,55 @@ userRouter.get("/api/focus", async (req, res) => {
     try {
         res.set("Cache-Control", "no-store");
         res.json(await focusFor(getUid(req)));
+    } catch (err) {
+        fail(res, err);
+    }
+});
+
+userRouter.get("/api/planner", async (req, res) => {
+    try {
+        const uid = getUid(req);
+        const [tasks, moodRows] = await Promise.all([
+            Query(`
+                SELECT id AS task_id, title, subject,
+                       DATE_FORMAT(deadline, '%Y-%m-%dT%H:%i:%s') AS deadline,
+                       status, priority_score,
+                       CASE
+                           WHEN priority_score >= 67 THEN 'High'
+                           WHEN priority_score >= 34 THEN 'Medium'
+                           ELSE 'Low'
+                       END AS priority,
+                       COALESCE(NULLIF(estimated_hours, 0), NULLIF(weight, 0), 3) AS effort
+                FROM tasks
+                WHERE uid = ?
+                  AND COALESCE(LOWER(status), '') NOT IN ('completed', 'done', 'cancelled')
+            `, [uid]),
+            Query(`
+                SELECT DATEDIFF(CURDATE(), DATE(created_at)) AS ago,
+                       AVG(stress_level) AS stress
+                FROM mood_entries
+                WHERE uid = ?
+                  AND created_at >= DATE_SUB(CURDATE(), INTERVAL 13 DAY)
+                /* Match the selected expression for ONLY_FULL_GROUP_BY. */
+                GROUP BY DATEDIFF(CURDATE(), DATE(created_at))
+                ORDER BY ago DESC
+            `, [uid])
+        ]);
+
+        const today = moodRows.find(row => Number(row.ago) === 0);
+        const stress = today ? Number(today.stress) : null;
+        const points = moodRows.map(row => ({
+            x: -Number(row.ago),
+            y: Number(row.stress)
+        }));
+        const forecast = PredictEngine.forecastStress(points, 3);
+
+        res.set("Cache-Control", "no-store");
+        res.json({
+            energy: planEnergy(tasks, stress),
+            weather: stressWeather(tasks, forecast),
+            rescue: rescuePlan(tasks)
+        });
     } catch (err) {
         fail(res, err);
     }
@@ -97,7 +152,12 @@ function contextText(f) {
         `Today's stress: ${f.stress == null ? "not logged" : f.stress + "/10"} (mode: ${f.mode})`,
         `Recommended order (already ranked by the app):`,
         ...(f.focus.length ? f.focus.map(line) : ["(no open tasks)"]),
-        f.later.length ? `Postponed / lower priority:\n${f.later.map(line).join("\n")}` : ""
+        f.later.length ? `Postponed / lower priority:\n${f.later.map(line).join("\n")}` : "",
+        f.energy
+            ? `Rule-based energy budget: ${f.energy.budget.points} points; ${f.energy.used} used. ` +
+              `Suggested today: ${f.energy.today.map(t => t.title).join(", ") || "none"}. ` +
+              `For later: ${f.energy.later.map(t => t.title).join(", ") || "none"}.`
+            : ""
     ].filter(Boolean).join("\n");
 }
 
@@ -142,6 +202,8 @@ async function askGemini(f, history, message) {
         "You are SmartWork Assistant, a friendly and helpful AI inside a workload management app for students and staff. " +
         "You can answer general questions on any topic, such as study help, explanations, writing, and advice. " +
         "When the user asks about their tasks, schedule, or what to work on, use the task and mood data below, and never invent tasks or deadlines. " +
+        "The app's rule-based planner makes recommendations; explain its reasoning rather than claiming you changed a task. " +
+        "Never move or suggest changing an exam or submission deadline. If asked to draft an extension request, write an editable, non-diagnostic draft without inventing a reason, and make clear the student decides whether to send it. " +
         "Keep answers concise, at most 5 short sentences unless the user asks for more detail. " +
         "If stress is 8 or higher, be gentle and suggest fewer or lighter tasks and a short break. " +
         "You are not a medical professional; for serious distress suggest talking to someone they trust.\n\n" +

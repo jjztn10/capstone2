@@ -211,6 +211,28 @@
   color: #fff;
 }
 
+/* Keep the task form actions visible while its long AI review form scrolls. */
+#taskModal .task-modal .modal-content,
+#taskModal .task-modal #taskForm {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+#taskModal .task-modal #taskForm {
+  flex: 1 1 auto;
+}
+
+#taskModal .task-modal #taskForm .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+#taskModal .task-modal #taskForm .modal-footer {
+  flex: 0 0 auto;
+}
+
 .admin-section .btn-success,
 .modal .btn-success {
   background: var(--sw-green-2);

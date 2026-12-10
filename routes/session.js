@@ -101,7 +101,7 @@ router.get("/api/session", async (req, res) => {
                 IFNULL(ROUND(SUM(
                     CASE WHEN YEARWEEK(session_date, 1) = YEARWEEK(CURDATE(), 1)
                          THEN duration_minutes ELSE 0 END
-                ) / 60, 1), 0) AS weekHours
+                ), 0), 0) AS weekMinutes
             FROM study_sessions
             WHERE uid = ? AND ended_at IS NOT NULL
         `, [uid]);
