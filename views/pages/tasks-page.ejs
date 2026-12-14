@@ -628,31 +628,46 @@ body#page-top #btnSaveTask{
                 <input type="hidden" id="taskId">
 
                 <div class="form-group">
+                    <label for="dictationLanguage">Speech Language</label>
+                    <select id="dictationLanguage" class="form-control">
+                        <option value="en-PH">English (Philippines)</option>
+                        <option value="fil-PH">Tagalog / Filipino</option>
+                    </select>
+                    <small id="dictationStatus" class="form-text text-muted">Choose a field, then tap the microphone.</small>
+                </div>
+
+                <div class="form-group">
                     <label for="taskTitle">Title</label>
-                    <input
-                        type="text"
-                        id="taskTitle"
-                        class="form-control"
-                        maxlength="255"
-                    >
+                    <div class="input-group">
+                        <input type="text" id="taskTitle" class="form-control" maxlength="255">
+                        <div class="input-group-append">
+                            <button type="button" class="btn btn-outline-secondary" data-dictate="taskTitle" title="Dictate task title" aria-label="Dictate task title">
+                                <i class="fas fa-microphone"></i>
+                            </button>
+                        </div>
+                    </div>
                 </div>
 
                 <div class="form-group">
                     <label for="taskSubject">Subject</label>
-                    <input
-                        type="text"
-                        id="taskSubject"
-                        class="form-control"
-                        maxlength="120"
-                    >
+                    <div class="input-group">
+                        <input type="text" id="taskSubject" class="form-control" maxlength="120">
+                        <div class="input-group-append">
+                            <button type="button" class="btn btn-outline-secondary" data-dictate="taskSubject" title="Dictate subject" aria-label="Dictate subject">
+                                <i class="fas fa-microphone"></i>
+                            </button>
+                        </div>
+                    </div>
                 </div>
 
                 <div class="form-group">
                     <label for="taskDescription">Description</label>
-                    <textarea
-                        id="taskDescription"
-                        class="form-control"
-                    ></textarea>
+                    <div class="position-relative">
+                        <textarea id="taskDescription" class="form-control pr-5"></textarea>
+                        <button type="button" class="btn btn-light position-absolute" data-dictate="taskDescription" title="Dictate description" aria-label="Dictate description" style="right:8px;bottom:8px;">
+                            <i class="fas fa-microphone"></i>
+                        </button>
+                    </div>
                 </div>
 
                 <div class="form-row">

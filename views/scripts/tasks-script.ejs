@@ -17,6 +17,8 @@ window.UserTasks = (() => {
     let filtered = [];
     let saving = false;
     let initialized = false;
+    let dictationRecognition = null;
+    let dictationButton = null;
 
     /* ======================================================
        HELPERS
@@ -94,6 +96,115 @@ window.UserTasks = (() => {
         }
 
         alert(text ? title + "\n" + text : title);
+    }
+
+    function resetDictationButton() {
+        if (!dictationButton) return;
+        dictationButton.classList.remove("btn-danger");
+        dictationButton.classList.add("btn-outline-secondary");
+        dictationButton.innerHTML = '<i class="fas fa-microphone"></i>';
+        dictationButton = null;
+    }
+
+    function stopDictation() {
+        if (dictationRecognition) {
+            dictationRecognition.onend = null;
+            dictationRecognition.onerror = null;
+            dictationRecognition.stop();
+            dictationRecognition = null;
+        }
+        resetDictationButton();
+        if ($("dictationStatus")) {
+            $("dictationStatus").textContent =
+                "Choose a field, then tap the microphone.";
+        }
+    }
+
+    function startDictation(targetId, button) {
+        const SpeechRecognition =
+            window.SpeechRecognition ||
+            window.webkitSpeechRecognition;
+
+        const target = $(targetId);
+        if (!target) return;
+
+        if (!SpeechRecognition) {
+            notify(
+                "warning",
+                "Speech-to-text unavailable",
+                "Use Chrome or Microsoft Edge for voice dictation."
+            );
+            return;
+        }
+
+        if (dictationRecognition) {
+            stopDictation();
+        }
+
+        dictationRecognition = new SpeechRecognition();
+        dictationRecognition.lang =
+            $("dictationLanguage")?.value || "en-PH";
+        dictationRecognition.continuous = false;
+        dictationRecognition.interimResults = false;
+
+        dictationButton = button;
+        button.classList.remove("btn-outline-secondary");
+        button.classList.add("btn-danger");
+        button.innerHTML = '<i class="fas fa-stop"></i>';
+        $("dictationStatus").textContent =
+            "Listening... Speak now.";
+
+        dictationRecognition.onresult = (event) => {
+            const transcript =
+                event.results[0][0].transcript.trim();
+
+            if (!transcript) return;
+
+            const current = target.value.trim();
+            const combined = current
+                ? current + " " + transcript
+                : transcript;
+            const maxlength =
+                Number(target.maxLength) > 0
+                    ? target.maxLength
+                    : 0;
+
+            target.value = maxlength
+                ? combined.slice(0, maxlength)
+                : combined;
+            target.dispatchEvent(
+                new Event("input", { bubbles: true })
+            );
+        };
+
+        dictationRecognition.onerror = (event) => {
+            const message =
+                event.error === "not-allowed"
+                    ? "Microphone permission was denied."
+                    : event.error === "no-speech"
+                        ? "No speech was detected."
+                        : "Speech recognition could not start.";
+            $("dictationStatus").textContent = message;
+        };
+
+        dictationRecognition.onend = () => {
+            dictationRecognition = null;
+            resetDictationButton();
+            if (
+                $("dictationStatus") &&
+                $("dictationStatus").textContent === "Listening... Speak now."
+            ) {
+                $("dictationStatus").textContent =
+                    "Dictation finished. You can edit the text.";
+            }
+        };
+
+        try {
+            dictationRecognition.start();
+        } catch (err) {
+            stopDictation();
+            notify("error", "Could not start microphone", err.message);
+        }
     }
 
     async function request(path = "", options = {}) {
@@ -385,6 +496,7 @@ window.UserTasks = (() => {
 
     function clearForm() {
 
+        stopDictation();
         $("taskId").value = "";
         $("taskTitle").value = "";
         $("taskSubject").value = "";
@@ -422,6 +534,7 @@ window.UserTasks = (() => {
 
     const openModal = (title = "Add Task") => {
 
+        stopDictation();
         $("taskModalTitle").textContent = title;
 
         modalAction("show");
@@ -735,6 +848,21 @@ window.UserTasks = (() => {
         document.addEventListener(
             "click",
             (e) => {
+
+                const dictate =
+                    e.target.closest("[data-dictate]");
+
+                if (dictate) {
+                    if (dictationRecognition) {
+                        stopDictation();
+                    } else {
+                        startDictation(
+                            dictate.dataset.dictate,
+                            dictate
+                        );
+                    }
+                    return;
+                }
 
                 const edit =
                     e.target.closest(".btn-edit");

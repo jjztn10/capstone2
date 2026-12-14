@@ -13,6 +13,8 @@
     let ready = false; // true once meta + tasks loaded successfully
     let saving = false;
     let extractedDrafts = false;
+    let dictationRecognition = null;
+    let dictationButton = null;
 
     const esc = (v) =>
       String(v ?? "").replace(
@@ -46,6 +48,108 @@
       }
       alert(title + (html ? "\n\n" + html.replace(/<[^>]+>/g, " ") : ""));
       return Promise.resolve();
+    }
+
+    function resetDictationButton() {
+      if (!dictationButton) return;
+      dictationButton.classList.remove("btn-danger");
+      dictationButton.classList.add("btn-outline-secondary");
+      dictationButton.innerHTML = '<i class="fas fa-microphone"></i>';
+      dictationButton = null;
+    }
+
+    function stopDictation() {
+      if (dictationRecognition) {
+        dictationRecognition.onend = null;
+        dictationRecognition.onerror = null;
+        dictationRecognition.stop();
+        dictationRecognition = null;
+      }
+      resetDictationButton();
+      if ($("adminDictationStatus")) {
+        $("adminDictationStatus").textContent =
+          "Choose a field, then tap the microphone.";
+      }
+    }
+
+    function startDictation(targetId, button) {
+      const SpeechRecognition =
+        window.SpeechRecognition ||
+        window.webkitSpeechRecognition;
+      const target = $(targetId);
+
+      if (!target) return;
+
+      if (!SpeechRecognition) {
+        return notify(
+          "warning",
+          "Speech-to-text unavailable",
+          "Use Chrome or Microsoft Edge for voice dictation.",
+        );
+      }
+
+      if (dictationRecognition) stopDictation();
+
+      dictationRecognition = new SpeechRecognition();
+      dictationRecognition.lang =
+        $("adminDictationLanguage")?.value || "en-PH";
+      dictationRecognition.continuous = false;
+      dictationRecognition.interimResults = false;
+
+      dictationButton = button;
+      button.classList.remove("btn-outline-secondary");
+      button.classList.add("btn-danger");
+      button.innerHTML = '<i class="fas fa-stop"></i>';
+      $("adminDictationStatus").textContent = "Listening... Speak now.";
+
+      dictationRecognition.onresult = (event) => {
+        const transcript =
+          event.results[0][0].transcript.trim();
+        if (!transcript) return;
+
+        const combined = target.value.trim()
+          ? target.value.trim() + " " + transcript
+          : transcript;
+        const maxlength =
+          Number(target.maxLength) > 0
+            ? target.maxLength
+            : 0;
+
+        target.value = maxlength
+          ? combined.slice(0, maxlength)
+          : combined;
+        target.dispatchEvent(
+          new Event("input", { bubbles: true }),
+        );
+      };
+
+      dictationRecognition.onerror = (event) => {
+        $("adminDictationStatus").textContent =
+          event.error === "not-allowed"
+            ? "Microphone permission was denied."
+            : event.error === "no-speech"
+              ? "No speech was detected."
+              : "Speech recognition could not start.";
+      };
+
+      dictationRecognition.onend = () => {
+        dictationRecognition = null;
+        resetDictationButton();
+        if (
+          $("adminDictationStatus") &&
+          $("adminDictationStatus").textContent === "Listening... Speak now."
+        ) {
+          $("adminDictationStatus").textContent =
+            "Dictation finished. You can edit the text.";
+        }
+      };
+
+      try {
+        dictationRecognition.start();
+      } catch (err) {
+        stopDictation();
+        notify("error", "Could not start microphone", esc(err.message));
+      }
     }
 
     async function confirmBox(html) {
@@ -336,6 +440,7 @@
     }
 
     async function openCreateModal() {
+      stopDictation();
       if (!ready) {
         try {
           await load();
@@ -357,6 +462,7 @@
 
     /* ---------- edit modal ---------- */
     async function openEditModal(task) {
+      stopDictation();
       if (!task) return;
 
       // make sure dropdown data exists even if the section was never loaded
@@ -584,6 +690,19 @@
 
     /* ---------- clicks ---------- */
     document.addEventListener("click", async (e) => {
+      const dictate = e.target.closest("[data-admin-dictate]");
+      if (dictate) {
+        if (dictationRecognition) {
+          stopDictation();
+        } else {
+          startDictation(
+            dictate.dataset.adminDictate,
+            dictate,
+          );
+        }
+        return;
+      }
+
       if (e.target.closest("#btnAddTask")) return openCreateModal();
       if (e.target.closest("#adminTaskExtractButton")) return extractAdminTasks();
 

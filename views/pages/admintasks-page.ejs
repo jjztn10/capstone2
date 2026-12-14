@@ -210,12 +210,32 @@
               </div>
               <div class="card-body">
                 <div class="form-group">
+                  <label for="adminDictationLanguage">Speech Language</label>
+                  <select id="adminDictationLanguage" class="form-control">
+                    <option value="en-PH">English (Philippines)</option>
+                    <option value="fil-PH">Tagalog / Filipino</option>
+                  </select>
+                  <small id="adminDictationStatus" class="form-text text-muted">Choose a field, then tap the microphone.</small>
+                </div>
+                <div class="form-group">
                   <label for="taskTitle">Task Title</label>
-                  <input id="taskTitle" type="text" class="form-control" maxlength="255" placeholder="Enter task title..." required />
+                  <div class="input-group">
+                    <input id="taskTitle" type="text" class="form-control" maxlength="255" placeholder="Enter task title..." required />
+                    <div class="input-group-append">
+                      <button type="button" class="btn btn-outline-secondary" data-admin-dictate="taskTitle" title="Dictate task title" aria-label="Dictate task title">
+                        <i class="fas fa-microphone"></i>
+                      </button>
+                    </div>
+                  </div>
                 </div>
                 <div class="form-group mb-0">
                   <label for="taskDescription">Description</label>
-                  <textarea id="taskDescription" rows="4" class="form-control" placeholder="Describe this task..."></textarea>
+                  <div class="position-relative">
+                    <textarea id="taskDescription" rows="4" class="form-control pr-5" placeholder="Describe this task..."></textarea>
+                    <button type="button" class="btn btn-light position-absolute" data-admin-dictate="taskDescription" title="Dictate description" aria-label="Dictate description" style="right:8px;bottom:8px;">
+                      <i class="fas fa-microphone"></i>
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -247,7 +267,14 @@
                   </div>
                   <div class="form-group col-md-6">
                     <label for="taskSubject">Subject / Category</label>
-                    <input id="taskSubject" type="text" class="form-control" maxlength="120" placeholder="Example: Capstone, Thesis, Programming" />
+                    <div class="input-group">
+                      <input id="taskSubject" type="text" class="form-control" maxlength="120" placeholder="Example: Capstone, Thesis, Programming" />
+                      <div class="input-group-append">
+                        <button type="button" class="btn btn-outline-secondary" data-admin-dictate="taskSubject" title="Dictate subject" aria-label="Dictate subject">
+                          <i class="fas fa-microphone"></i>
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
                 <small class="form-text text-muted d-none" id="taskCohortHelp">
